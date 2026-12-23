@@ -149,8 +149,10 @@ describe("G1 choosing ports", () => {
     midi.plug("x1", "Unit");
     midi.plug("x2", "Other");
     const p = new MidiPorts(midi, { input: "Unit", output: "Unit" });
+    const seen: boolean[] = [];
+    p.watch((_l, back) => seen.push(back));
     await tick();
-    expect([p.link, p.chosen.output?.id]).toEqual(["open", "x1"]);
+    expect([p.link, p.chosen.output?.id, seen]).toEqual(["open", "x1", [true]]); // opened by itself: the unit is asked first
     midi.plug("x3", "Unit");
     const q = new MidiPorts(midi, { input: "Unit", output: "Unit" });
     await tick();

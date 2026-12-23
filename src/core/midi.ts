@@ -144,7 +144,7 @@ export class MidiPorts {
       return this.attach(null, null, "failed", chose);
     }
     this.chosen = { input: i, output: o }; // the same port with a new id
-    this.attach(input, output, "open", chose || was === "unplugged" || was === "failed");
+    this.attach(input, output, "open", chose || was !== "open"); // opened from any other state: ask the unit again
   }
   private attach(input: MidiInputLike | null, output: MidiOutputLike | null, link: Link, back: boolean) {
     if (input?.id !== this.input?.id) {
