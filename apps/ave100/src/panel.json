@@ -1,0 +1,451 @@
+{
+ "device": "AVE-100",
+ "view": [
+  8,
+  12,
+  1128,
+  884
+ ],
+ "shapes": [
+  {
+   "x": 19,
+   "y": 23,
+   "w": 1105,
+   "h": 862,
+   "r": 60,
+   "look": "body"
+  },
+  {
+   "x": 50,
+   "y": 62,
+   "w": 1047,
+   "h": 236,
+   "r": 28,
+   "look": "band"
+  },
+  {
+   "x": 242,
+   "y": 426,
+   "w": 663,
+   "h": 55,
+   "r": 27.5,
+   "look": "well"
+  },
+  {
+   "x": 458,
+   "y": 636,
+   "w": 231,
+   "h": 60,
+   "r": 30,
+   "look": "well"
+  },
+  {
+   "x": 241,
+   "y": 192,
+   "w": 71,
+   "h": 29,
+   "r": 9,
+   "look": "outline"
+  },
+  {
+   "x": 831,
+   "y": 192,
+   "w": 79,
+   "h": 29,
+   "r": 9,
+   "look": "outline"
+  }
+ ],
+ "texts": [
+  {
+   "x": 276.5,
+   "y": 213,
+   "text": "PITCH",
+   "size": 18,
+   "on": "dark"
+  },
+  {
+   "x": 870.5,
+   "y": 213,
+   "text": "EFFECTS",
+   "size": 18,
+   "on": "dark"
+  },
+  {
+   "x": 574,
+   "y": 190,
+   "text": "AVE-100",
+   "size": 34,
+   "on": "dark"
+  },
+  {
+   "x": 574,
+   "y": 216,
+   "text": "vocal multi effects",
+   "size": 16,
+   "on": "dark"
+  },
+  {
+   "x": 225,
+   "y": 460,
+   "text": "KEY Select",
+   "size": 19,
+   "anchor": "end"
+  },
+  {
+   "x": 600,
+   "y": 673,
+   "text": "●/▶",
+   "size": 20,
+   "on": "dark"
+  },
+  {
+   "x": 974,
+   "y": 412,
+   "text": "(Aux in)",
+   "size": 16
+  }
+ ],
+ "controls": [
+  {
+   "kind": "knob",
+   "id": "tune",
+   "label": "AUTO TUNE",
+   "x": 161,
+   "y": 169,
+   "r": 75,
+   "cc": 0,
+   "state": 24,
+   "lights": [
+    0,
+    1,
+    2,
+    3
+   ]
+  },
+  {
+   "kind": "knob",
+   "id": "harmony",
+   "label": "HARMONY",
+   "x": 392,
+   "y": 169,
+   "r": 75,
+   "cc": 2,
+   "state": 26,
+   "lights": [
+    4,
+    5,
+    6,
+    7
+   ]
+  },
+  {
+   "kind": "knob",
+   "id": "echo",
+   "label": "ECHO",
+   "x": 755,
+   "y": 169,
+   "r": 75,
+   "cc": 1,
+   "state": 28,
+   "lights": [
+    8,
+    9,
+    10,
+    11
+   ]
+  },
+  {
+   "kind": "knob",
+   "id": "reverb",
+   "label": "REVERB",
+   "x": 986,
+   "y": 169,
+   "r": 75,
+   "cc": 3,
+   "state": 30,
+   "lights": [
+    12,
+    13,
+    14,
+    15
+   ]
+  },
+  {
+   "kind": "switch",
+   "id": "scale",
+   "label": "Scale",
+   "x": 174.5,
+   "y": 365.5,
+   "state": 0,
+   "positions": [
+    {
+     "value": 0,
+     "label": "Natural"
+    },
+    {
+     "value": 1,
+     "label": "Chromatic"
+    }
+   ],
+   "moves": {
+    "*>0": 20,
+    "*>1": 9
+   }
+  },
+  {
+   "kind": "switch",
+   "id": "doubling",
+   "label": "Doubling",
+   "x": 408.5,
+   "y": 365.5,
+   "state": 1,
+   "positions": [
+    {
+     "value": 0,
+     "label": "+3rd"
+    },
+    {
+     "value": 1,
+     "label": ""
+    },
+    {
+     "value": 2,
+     "label": "-3rd"
+    }
+   ],
+   "moves": {
+    "*>0": 14,
+    "*>2": 15,
+    "0>1": 24,
+    "2>1": 25
+   }
+  },
+  {
+   "kind": "fixed",
+   "id": "mic",
+   "label": "MIC",
+   "x": 771,
+   "y": 366,
+   "r": 36,
+   "lights": [
+    27
+   ],
+   "why": "MIC gain is set by hand on the unit: its firmware can't read or turn this knob. The ring shows the input level."
+  },
+  {
+   "kind": "switch",
+   "id": "erase",
+   "label": "Vocal Erase",
+   "x": 974,
+   "y": 365.5,
+   "state": 2,
+   "positions": [
+    {
+     "value": 1,
+     "label": "On"
+    },
+    {
+     "value": 0,
+     "label": "Off"
+    }
+   ],
+   "moves": {
+    "*>1": 21,
+    "*>0": 10
+   }
+  },
+  {
+   "kind": "button",
+   "id": "keyC",
+   "label": "C",
+   "shape": "key",
+   "x": 288,
+   "y": 454,
+   "press": 0,
+   "lights": [
+    22
+   ]
+  },
+  {
+   "kind": "button",
+   "id": "keyD",
+   "label": "D",
+   "shape": "key",
+   "x": 383,
+   "y": 454,
+   "press": 1,
+   "lights": [
+    21
+   ]
+  },
+  {
+   "kind": "button",
+   "id": "keyE",
+   "label": "E",
+   "shape": "key",
+   "x": 478,
+   "y": 454,
+   "press": 2,
+   "lights": [
+    20
+   ]
+  },
+  {
+   "kind": "button",
+   "id": "keyF",
+   "label": "F",
+   "shape": "key",
+   "x": 573,
+   "y": 454,
+   "press": 3,
+   "lights": [
+    19
+   ]
+  },
+  {
+   "kind": "button",
+   "id": "keyG",
+   "label": "G",
+   "shape": "key",
+   "x": 668,
+   "y": 454,
+   "press": 4,
+   "lights": [
+    18
+   ]
+  },
+  {
+   "kind": "button",
+   "id": "keyA",
+   "label": "A",
+   "shape": "key",
+   "x": 763,
+   "y": 454,
+   "press": 5,
+   "lights": [
+    17
+   ]
+  },
+  {
+   "kind": "button",
+   "id": "keyB",
+   "label": "B",
+   "shape": "key",
+   "x": 858,
+   "y": 454,
+   "press": 6,
+   "lights": [
+    16
+   ]
+  },
+  {
+   "kind": "switch",
+   "id": "mode",
+   "label": "KeyLearn",
+   "x": 469.5,
+   "y": 540.5,
+   "state": 4,
+   "positions": [
+    {
+     "value": 0,
+     "label": "Major"
+    },
+    {
+     "value": 1,
+     "label": ""
+    },
+    {
+     "value": 2,
+     "label": "Minor"
+    }
+   ],
+   "moves": {
+    "*>0": 13,
+    "*>2": 12,
+    "0>1": 22,
+    "2>1": 23
+   }
+  },
+  {
+   "kind": "switch",
+   "id": "accidental",
+   "label": "",
+   "x": 677.5,
+   "y": 540.5,
+   "state": 5,
+   "positions": [
+    {
+     "value": 0,
+     "label": "♯"
+    },
+    {
+     "value": 1,
+     "label": ""
+    },
+    {
+     "value": 2,
+     "label": "♭"
+    }
+   ],
+   "moves": {
+    "*>0": 16,
+    "*>2": 17,
+    "0>1": 26,
+    "2>1": 27
+   }
+  },
+  {
+   "kind": "pad",
+   "id": "pitch",
+   "label": "PITCH",
+   "x": 122,
+   "y": 560,
+   "size": 228,
+   "cc": 4,
+   "state": 9,
+   "lights": [
+    23
+   ]
+  },
+  {
+   "kind": "pad",
+   "id": "effects",
+   "label": "EFFECTS",
+   "x": 798,
+   "y": 560,
+   "size": 228,
+   "cc": 5,
+   "state": 10,
+   "lights": [
+    26
+   ]
+  },
+  {
+   "kind": "button",
+   "id": "feedback",
+   "label": "Anti-Feedback",
+   "shape": "ring",
+   "x": 488,
+   "y": 666,
+   "press": 7,
+   "lights": [
+    24
+   ]
+  },
+  {
+   "kind": "button",
+   "id": "recorder",
+   "label": "Recorder",
+   "shape": "ring",
+   "x": 659,
+   "y": 666,
+   "press": 8,
+   "double": 31,
+   "long": 30,
+   "lights": [
+    25
+   ]
+  }
+ ]
+}

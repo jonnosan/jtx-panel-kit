@@ -1,0 +1,23 @@
+{
+  "name": "jtx-panel-kit",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Shared parts for browser panels of MIDI devices. First user: apps/ave100.",
+  "license": "MIT",
+  "author": "Jonno",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p .",
+    "single": "vite build && node tools/single.mjs"
+  },
+  "dependencies": { "preact": "11.2.0" },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "6.0.3",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  }
+}
