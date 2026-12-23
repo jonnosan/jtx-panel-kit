@@ -1,54 +1,68 @@
 # jtx-panel-kit
 
-Shared parts for browser panels of MIDI devices, and their first user, a mock-up of a remote panel for the Audota AVE-100
-(`apps/ave100`). Local only so far. The plan is `room/web-panel-kit.md` in jtx-studio; what an editor must contain is its skill `web-editor`.
+Shared parts for browser panels of MIDI devices, and two users of them: a mock-up of a remote panel for the Audota AVE-100
+(`apps/ave100`) and the SR-18 remote panel (`apps/sr18`). Local only so far. The plan is `room/web-panel-kit.md` in jtx-studio;
+what an editor must contain is its skill `web-editor`.
 
 | ID | Folder | What it is |
 |---|---|---|
-| K1 | `src/core/` | no device and no UI library: `port` (one message in or out, log tap), `monitor` (ping, peek, poke, call), `session` (one request at a time, newest knob value wins, ping after a missed answer), `poller`, `simulator` (works in loops, drops early commands), `log` |
-| K2 | `src/view/` | `Panel.tsx` draws a panel from a data file: knobs, switches, keys, pads, lights |
+| K1 | `src/core/` | no device and no UI library: `port` (one message in or out, reassembler, `Inbox` with recv and drain, log tap), `midi` (Web MIDI and the choice of ports), `timer` (worker timers, `yieldNow`), `monitor` (ping, peek, poke, call), `memory` (memory proven free), `session` (one request at a time, busy, refused codes, ping after a missed answer), `busy`, `keys` (held keys, latch, data wheel), `guards` (Web Lock, wake lock, beforeunload), `poller`, `simulator`, `log` |
+| K2 | `src/view/` | `Panel.tsx` draws a panel from a data file: knobs, switches, buttons, pads, keys that go down and up, a data wheel, a text screen, lights; `LogView.tsx` the MIDI log tab; `PortPicker.tsx` the choice of ports |
 | K3 | `apps/ave100/` | `panel.json` (controls, lights, events, positions), `device.ts` (messages), `unit.ts` (demo unit), `sound.ts` (its singer), the pages |
+| K4 | `apps/sr18/` | `panel.json` (48 keys, pads, screen, dial, rules, memory proven free), `device.ts` (monitor ops, the key writer), `meaning.ts` (the log's words), `unit.ts` (demo unit), `model.ts`, the pages |
 
     npm ci
-    npm run dev          # http://localhost:5173
+    npm run dev          # the AVE-100 at http://localhost:5173; npm run dev:sr18 for the SR-18
     npm test && npm run typecheck
-    npm run single       # builds dist/ and dist/ave100-mockup.html, one file for sending
-    uv run --no-project --with playwright python tests/browser.py    # clicks through it in Chrome; pictures in shots/
+    npm run build        # dist/ave100/ and dist/sr18/
+    npm run single       # dist/ave100-mockup.html, one file for sending
+    uv run --no-project --with playwright python tests/browser.py    # clicks through both in Chrome; pictures in shots/
+                                                                      # ONLY=sr18 for the SR-18 alone
 
-Nothing here has been tried on a unit, and there is no real MIDI port yet.
+Nothing here has been tried on a unit. The Web MIDI port is written and tested against a fake; no test opens a real port.
 
-## For the next user of the kit (23 Dec 2026)
+## How the parts fit
 
-Jonno accepted the AVE-100 mock-up "till we have a real unit". That part waits for the unit; the kit goes on with the SR-18 as
-its second user. Change the kit freely where the SR-18 needs it, but keep `apps/ave100` and its tests working: it is the check
-that the kit didn't bend to one device.
+`apps/sr18/src/model.ts` is the fuller example:
 
-How the parts fit (`apps/ave100/src/model.ts` is the example):
-
-    const log = new Log(describe);                              // describe: this device's messages in words
-    const port = tap(realPortOrSimulator, (dir, m) => log.add(dir, m));
-    const session = new Session(port, ping, timeoutMs);         // nothing but the ping goes out until it is answered
+    const log = new Log(describe, 2048);                        // describe: this device's messages in words (poll, group, hidden)
+    const ports = new MidiPorts(await requestMidi(), remembered); // only on the owner's click; or a Simulator for the demo unit
+    const session = new Session(tap(ports.port, log.add), ping, timeoutMs, undefined, { refused });
+    ports.watch((link, back) => { if (link !== "open") session.unplugged(); if (back) session.recheck(); });
+    const keys = new Keys(session, { down, up, upAtOnce }, keyRules(panel.rules));   // held keys, latch, wheel
     new Poller(session, reads, { gapMs, retryMs, paused });
-    await session.run(async (x) => x(message, match), { key: "cutoff" });   // same key: only the newest waiting one is sent
-    <Panel data={panel} lights={...} value={...} act={...} ... />          // no MIDI in the drawing: values in, actions out
+    holdUnit("device-unit", session.busy);  guardJobs(session);  // one tab at a time; long jobs keep the screen awake
+    await session.run(job, { key: "cutoff", control: true });   // a knob: replaces a waiting value, goes to the back
+    await session.job("backing up", async (x) => ...);          // a long job: controls refused, polling waits
+    <Panel data={panel} held={...} text={...} act={...} ... />  // no MIDI in the drawing: values in, actions out
 
-| ID | Missing | Note |
+## What was missing, and where it is now
+
+| ID | Part | State |
 |---|---|---|
-| G1 | A Web MIDI port, and choosing ports | the SR-18's `core/port.ts` has the reassembler; its rules since `ce1459c` (never switch ports by itself) belong with it |
-| G2 | Timers that keep time in a hidden tab | `Session`, `Poller` and `Simulator` use the page's own timers; the SR-18's `core/timer.ts` is the thing to take over |
-| G3 | **Setting "busy"** | `Status.busy` is read by `Poller`, but nothing can set it, and `Session.run` doesn't refuse controls while it is set. Long jobs, "the unit is playing" and the lock between tabs all need it |
-| G4 | Buttons that are held | `Panel` sends press, double and long for buttons; only pads send down and up. Chords and latch need both |
-| G5 | A data wheel | relative steps that add up while waiting; `key` in `Session.run` replaces, it doesn't add |
-| G6 | A text screen | `Panel` draws lights only |
-| G7 | Refused controls | `Fixed` draws a control as out of reach with a reason; there is no refuse list for codes |
-| G8 | Memory proven free (rule Q10) | not enforced; the AVE-100 app uses one fixed area |
-| G9 | Connect screen, template, Pages build, content policy | the AVE-100's start screen is its own code |
-| G10 | Shared test messages with `jtx-remote` | the codec is tested against bytes from the AVE-100 patch's own tests only |
+| G1 | A Web MIDI port, and choosing ports | **done** (`midi.ts`, `port.ts`, `PortPicker.tsx`): reassembler (real-time bytes out, also inside a SysEx; pieces joined), in and out chosen apart, no first-port default, names remembered (one match only), never switches port: unplugged sends nothing, the same port back (same id, or the one port with its name) is taken again and the session pings first; a port that won't open says another program may have it; `send(m, at)` timestamped. Tested against a fake Web MIDI only |
+| G2 | Timers that keep time in a hidden tab | **done** (`timer.ts`, `timer-worker.ts`): Session, Poller and Simulator use them; page timers where there is no worker, on `file:`, or when it dies. The build's policy has `worker-src 'self'`; the single file has no worker and uses page timers |
+| G3 | Setting "busy" | **done** (`busy.ts`, `Session`, `guards.ts`): a counter of reasons, each holding back controls, polling, both or neither; `Session.job` for long jobs (refused while any reason is open); another tab's Web Lock says busy after 500 ms; wake lock and beforeunload while a job runs. The SR-18 page says "the unit is playing" without holding STOP back |
+| G4 | Buttons that are held | **done** (`keys.ts`, `Panel` kind `key`): down and up for any key, latch from the data file's `latchable`, release all; let go on the stop key, busy, unplug, silence (the ups go when it answers again), unload (`releaseAtOnce`) and a hold past `holdMs` |
+| G5 | A data wheel | **done** (`keys.ts`, `Panel` kind `wheel`): steps add up while waiting, at most `most`, one at a time, each behind what was asked meanwhile; dropped on stop, busy and unplug. Drag round, mouse wheel (once focused), arrow keys |
+| G6 | A text screen | **done** (`Panel` kind `screen`): monospace rows from a value the page polls |
+| G7 | Refused controls | **done**: `rules.refused` in the data file; drawn crossed out with the reason; refused by `Keys` and again by `Session.run({ code })` in every path |
+| G8 | Memory proven free (rule Q10) | **done** (`memory.ts`): the device app's list, checked; `Monitor.encode` refuses a poke outside it, and every poke when there is none |
+| G9 | Connect screen, template, Pages build, content policy | partly: per-app builds and the policy (with `worker-src`) are here; the port picker is a kit view; the start screen is still each app's own; no template, no Pages build |
+| G10 | Shared test messages with `jtx-remote` | left: the SR-18's frames are checked by hand against sr18-librarian's, not replayed from `jtx-remote`'s vectors |
+
+| ID | Left, or found on the way |
+|---|---|
+| L1 | The SR-18 panel at 390 px wide: the whole panel scales down, so the number keys are about 9 px high. The librarian draws the groups apart and taller there; the kit's `Panel` can't yet |
+| L2 | A late *ping* reply can be taken for the next ping's (the monitor's replies carry no sequence number); after it a request's own match still refuses it |
+| L3 | `pacedSend` (firmware streams) is not in the kit: firmware sending is left out on purpose until a second panel needs it |
+| L4 | The HD44780 character font of Wokwi Elements (MIT) is the one to take if a device's screen is that kind (plan PA5) |
 
 | ID | Known traps |
 |---|---|
-| T1 | The time-out is 300 ms unless given. A DIN cable needs far more: count the bytes both ways |
+| T1 | The time-out is 300 ms unless given. A DIN cable needs far more: count the bytes both ways. A call that takes long passes its own (`x(message, match, ms)`) |
 | T2 | `SVG` in Preact: `tabindex` in lower case, or nothing on the panel can be reached by keyboard |
-| T3 | `src/core` must name no device; `tests/core.test.ts` checks it |
-| T4 | The simulator drops a command that arrives while one waits, as the AVE-100 does. A device that queues needs its own |
-
+| T3 | `src/core` and `src/view` must name no device; `tests/core.test.ts` checks it |
+| T4 | The simulator drops a command that arrives while one waits, as the AVE-100 does; `{ queue: n }` gives it an input buffer, as the SR-18 demo has (a poke and a call sent at once both arrive) |
+| T5 | Without `worker-src 'self'` in the policy the timer worker is refused, silently: Help on the SR-18 page says which timers run |
+| T6 | `aria-pressed` only for keys that can be held: a momentary key or pad says "lit" in its label, never "pressed" |

@@ -569,3 +569,25 @@ describe("the log", () => {
     expect(log.entries[1]?.text).toBe("firmware blocks: 50 messages, 5,000 bytes");
   });
 });
+
+describe("the simulator base", () => {
+  it("drops a command that arrives while one waits, unless it has an input buffer", async () => {
+    const { Simulator } = await import("../src/core/simulator.js");
+    class Echo extends Simulator {
+      name = "echo";
+      got: number[] = [];
+      protected loop() {}
+      protected short() {}
+      protected answer(m: Uint8Array) {
+        this.got.push(m[1] ?? 0);
+        return null;
+      }
+    }
+    const one = new Echo(5);
+    const buffered = new Echo(5, { queue: 4 });
+    for (const u of [one, buffered]) for (const n of [1, 2, 3]) u.send(Uint8Array.of(0xf0, n, 0xf7));
+    one.step(3);
+    buffered.step(3);
+    expect([one.got, one.faults.dropped, buffered.got, buffered.faults.dropped]).toEqual([[1], 2, [1, 2, 3], 0]);
+  });
+});

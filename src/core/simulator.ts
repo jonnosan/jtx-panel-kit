@@ -1,5 +1,6 @@
-/** A simulated unit as a Port. It works in loops, as the real ones do: one command is taken per loop, one that arrives while
- *  another waits is dropped with no error, and the reply comes after the loop. `faults` makes it misbehave on purpose. */
+/** A simulated unit as a Port. It works in loops, as the real ones do: one command is taken per loop and the reply comes after
+ *  the loop. A unit that holds one command at a time (`queue` 1, the default) drops one that arrives while another waits, with
+ *  no error; a unit with an input buffer holds up to `queue` and drops past that. `faults` makes it misbehave on purpose. */
 import type { Port } from "./port.js";
 import type { Monitor, Reply, Request } from "./monitor.js";
 import { every } from "./timer.js";
@@ -7,11 +8,11 @@ import { every } from "./timer.js";
 export abstract class Simulator implements Port {
   abstract readonly name: string;
   readonly faults = { silent: false, dropped: 0 };
-  private waiting: Uint8Array | null = null;
+  private waiting: Uint8Array[] = [];
   private ears = new Set<(m: Uint8Array) => void>();
   private timer: (() => void) | null = null;
 
-  constructor(private readonly loopMs: number) {}
+  constructor(private readonly loopMs: number, private readonly o: { queue?: number } = {}) {}
 
   /** One pass of the unit's main loop. */
   protected abstract loop(): void;
@@ -22,8 +23,8 @@ export abstract class Simulator implements Port {
   send(m: Uint8Array, _at?: number) {
     if (this.faults.silent) return;
     if (m[0] !== 0xf0) return this.short(m);
-    if (this.waiting) this.faults.dropped++;
-    else this.waiting = m.slice();
+    if (this.waiting.length >= (this.o.queue ?? 1)) this.faults.dropped++;
+    else this.waiting.push(m.slice());
   }
   listen(fn: (m: Uint8Array) => void) {
     this.ears.add(fn);
@@ -32,9 +33,8 @@ export abstract class Simulator implements Port {
   step(times = 1) {
     for (let i = 0; i < times; i++) {
       this.loop();
-      const m = this.waiting;
+      const m = this.waiting.shift();
       if (!m) continue;
-      this.waiting = null;
       const reply = this.answer(m);
       if (reply && !this.faults.silent) for (const e of [...this.ears]) e(reply);
     }

@@ -1,8 +1,12 @@
-"""Clicks through the built page in headless Chrome, both as a site and as the single file. No MIDI device is touched.
+"""Clicks through the built pages in headless Chrome: the AVE-100 mock-up as a site and as the single file, and the SR-18
+remote panel on its demo unit. No MIDI device is touched: "Connect my unit" is never clicked.
 
+    npm run build && npm run single
     uv run --no-project --with playwright python tests/browser.py
 """
+import math
 import functools
+import os
 import http.server
 import threading
 from pathlib import Path
@@ -13,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SHOTS = ROOT / "shots"
 SHOTS.mkdir(exist_ok=True)
 bad = 0
+ONLY = os.environ.get("ONLY") == "sr18"  # ONLY=sr18: the SR-18 page alone
 
 
 def check(what, ok):
@@ -29,6 +34,7 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(ROOT / "dist")))
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 SITE = f"http://127.0.0.1:{srv.server_port}/ave100/index.html"
+SR18 = f"http://127.0.0.1:{srv.server_port}/sr18/index.html"
 
 
 def run(browser, url, width, height, name):
@@ -163,12 +169,136 @@ def run(browser, url, width, height, name):
     ctx.close()
 
 
+def run_sr18(browser, url, width, height, name):
+    print(name)
+    ctx = browser.new_context(viewport={"width": width, "height": height}, has_touch=width < 500, device_scale_factor=1)
+    ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=url.split("/sr18")[0])
+    p = ctx.new_page()
+    errors = []
+    p.on("pageerror", lambda e: errors.append(str(e)))
+    p.on("console", lambda m: m.type in ("error", "warning") and errors.append(m.text))
+    shot = lambda n, full=False: p.screenshot(path=str(SHOTS / f"{name}-{n}.png"), full_page=full)
+    p.goto(url)
+    check("three ways in", p.locator("#demo").is_visible() and p.locator("#mine").is_visible() and p.locator("text=still has its original firmware").is_visible())
+    shot("0-start", True)
+    p.click("#demo")
+    p.wait_for_selector(".lamp.on")
+    screen = lambda: p.locator(".panel .screen").get_attribute("aria-label")
+    p.wait_for_function("document.querySelector('.panel .screen').getAttribute('aria-label').includes('PATTERN 00')", timeout=4000)
+    check(f"screen read: {screen()}", "PATTERN 00" in screen())
+    heard = lambda: p.locator("#heard li").all_inner_texts()
+    wheel = p.locator(".panel .wheel")
+    wheel.focus()
+    for _ in range(3):
+        p.keyboard.press("ArrowUp")
+    p.wait_for_timeout(700)
+    check(f"dial by arrow keys: {screen()}", "PATTERN 03" in screen())
+    b = wheel.bounding_box()
+    cx, cy, r = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2, b["width"] * 0.35
+    p.mouse.move(cx, cy - r)
+    p.mouse.down()
+    for i in range(1, 19):
+        a = math.radians(-90 + 5 * i)
+        p.mouse.move(cx + r * math.cos(a), cy + r * math.sin(a))
+        p.wait_for_timeout(10)
+    p.mouse.up()
+    p.wait_for_timeout(900)
+    check(f"dial by dragging a quarter turn: {screen()}", "PATTERN 06" in screen())
+    wheel.focus()
+    p.mouse.move(cx, cy)
+    p.mouse.wheel(0, 120)
+    p.wait_for_timeout(700)
+    check(f"dial by the mouse wheel, two steps back: {screen()}", "PATTERN 04" in screen())
+    play = p.locator('.panel [data-code="20"]')
+    play.click()
+    p.wait_for_selector("text=the unit is playing", timeout=3000)
+    check(f"PLAY: playing, screen {screen()}", "PLAYING" in screen() and p.locator("#now").inner_text().startswith("Playing"))
+    mute = p.locator('.panel [data-code="48"]')
+    p.keyboard.down("Shift")
+    mute.click()
+    p.keyboard.up("Shift")
+    p.wait_for_timeout(400)
+    check(f"MUTE held by Shift+click: {mute.get_attribute('aria-pressed')}, unit heard {heard()[:1]}", mute.get_attribute("aria-pressed") == "true" and heard()[0] == "MUTE down")
+    shot("1-held", width < 500)
+    p.locator('.panel [data-code="19"]').click()
+    p.wait_for_timeout(600)
+    check(f"STOP lets go of MUTE first, then stops: {heard()[:4]}", mute.get_attribute("aria-pressed") == "false" and heard()[:4] == ["STOP up", "STOP down", "MUTE up", "MUTE down"] and "Stopped" in p.locator("#now").inner_text())
+    check("not playing any more: busy gone", p.locator("#busy").count() == 0)
+    rs = p.locator('.panel [data-code="9"]')
+    before = len(heard())
+    rs.click(force=True)
+    p.wait_for_timeout(300)
+    check(f"RECORD SETUP drawn refused with why, and never sent: {rs.get_attribute('aria-label')}", rs.get_attribute("aria-disabled") == "true" and "froze the unit twice" in rs.get_attribute("aria-label") and len(heard()) == before)
+    p.click("#latch")
+    p.locator('.panel [data-code="21"]').click()
+    p.wait_for_timeout(400)
+    check("latch on a key that can't be held: pressed, and the page says so", "pressed, not held" in p.locator("#key-note").inner_text() and heard()[:2] == ["A up", "A down"])
+    mute.click()
+    p.wait_for_timeout(300)
+    check("latch mode holds MUTE", mute.get_attribute("aria-pressed") == "true")
+    p.click("#release")
+    p.wait_for_timeout(400)
+    check("Release all lets go", mute.get_attribute("aria-pressed") == "false" and heard()[0] == "MUTE up")
+    p.click("#latch")
+    p.locator('.panel [data-code="22"]').focus()
+    p.keyboard.press("Space")
+    p.wait_for_timeout(400)
+    check("a key by keyboard", heard()[:2] == ["B up", "B down"])
+    p.click("#power")
+    p.wait_for_selector("text=The unit does not answer", timeout=5000)
+    check("switched off: the page says so", "switched off" in p.locator("#link").inner_text())
+    shot("2-silent")
+    p.click("#power-on")
+    p.wait_for_selector(".lamp.on", timeout=5000)
+    p.wait_for_timeout(300)
+    p.locator('.panel [data-code="17"]').click()
+    p.wait_for_timeout(900)
+    check(f"after power off and on, the writer is loaded again and keys work: {heard()[:2]}", heard()[:2] == ["EFFECTS up", "EFFECTS down"] and "crashed" not in p.locator("#link").inner_text())
+    shot("3-panel", width < 500)
+    p.click("#tab-log")
+    p.wait_for_timeout(300)
+    text = p.locator(".log").inner_text()
+    n = p.locator(".log li").count()
+    check(f"log: {n} lines in words, keys by name, the writer's load folded", n > 10 and "unknown" not in text and "key-down MUTE (48)" in text and "loading the key writer into the unit's RAM: 28 messages" in text)
+    check("log: polling counted, not listed", "screen reads" not in text and int(p.locator("#poll-count b").inner_text().replace(",", "")) > 5)
+    p.check("#polls")
+    p.wait_for_timeout(1200)
+    first = p.locator(".log li").all_inner_texts()[:3]
+    check(f"log with the regular reading {first}", p.locator(".log li", has_text="the screen reads").count() > 2)
+    if width > 1000:
+        p.click("#log-copy")
+        p.wait_for_timeout(300)
+        clip = p.evaluate("navigator.clipboard.readText()")
+        check("Copy: page version, firmware and browser at the top", clip.startswith("SR-18 remote panel, kit panel 1") and "V2.07 monitor (1, 77), demo unit" in clip and "Chrome" in clip.split("\n")[1])
+    check("no download in the log", p.locator(".view a[download]").count() == 0)
+    shot("4-log")
+    p.click("#tab-help")
+    check("help has credits", p.locator("h2:text-is('Credits')").is_visible())
+    check(f"timers in a worker: {p.locator('#timers').inner_text()}", "in a worker" in p.locator("#timers").inner_text())
+    shot("5-help", True)
+    if width > 1000:
+        b = p.locator(".unit").bounding_box()
+        check(f"the panel fits the window ({b['y'] + b['height']:.0f} of {height})", b["y"] + b["height"] <= height)
+    small = min(e.bounding_box()["height"] for e in p.locator(".panel .key").all())
+    check(f"smallest key {small:.0f} px high", small >= (8 if width < 500 else 18))
+    wide = p.evaluate("document.documentElement.scrollWidth - innerWidth")
+    check(f"no sideways scroll ({wide})", wide <= 0)
+    p.click("#disconnect")
+    p.click("#tab-play")
+    p.wait_for_selector("#demo")
+    check(f"console clean {errors[:3]}", not errors)
+    ctx.close()
+
+
 with sync_playwright() as pw:
     b = pw.chromium.launch(channel="chrome", headless=True, args=["--autoplay-policy=no-user-gesture-required", "--mute-audio"])
-    run(b, SITE, 1280, 860, "site-1280")
-    run(b, SITE, 1366, 768, "site-768")
-    run(b, SITE, 390, 844, "site-390")
-    run(b, (ROOT / "dist/ave100-mockup.html").as_uri(), 1280, 860, "single-1280")
+    run(b, SITE, 1280, 860, "site-1280") if not ONLY else None
+    run(b, SITE, 1366, 768, "site-768") if not ONLY else None
+    run(b, SITE, 390, 844, "site-390") if not ONLY else None
+    run(b, (ROOT / "dist/ave100-mockup.html").as_uri(), 1280, 860, "single-1280") if not ONLY else None
+    run_sr18(b, SR18, 1280, 860, "sr18-1280")
+    run_sr18(b, SR18, 1366, 768, "sr18-768")
+    run_sr18(b, SR18, 390, 844, "sr18-390")
     b.close()
 print("all ok" if not bad else f"{bad} FAILED")
 raise SystemExit(bool(bad))
