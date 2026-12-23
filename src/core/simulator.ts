@@ -2,13 +2,14 @@
  *  another waits is dropped with no error, and the reply comes after the loop. `faults` makes it misbehave on purpose. */
 import type { Port } from "./port.js";
 import type { Monitor, Reply, Request } from "./monitor.js";
+import { every } from "./timer.js";
 
 export abstract class Simulator implements Port {
   abstract readonly name: string;
   readonly faults = { silent: false, dropped: 0 };
   private waiting: Uint8Array | null = null;
   private ears = new Set<(m: Uint8Array) => void>();
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private timer: (() => void) | null = null;
 
   constructor(private readonly loopMs: number) {}
 
@@ -18,7 +19,7 @@ export abstract class Simulator implements Port {
   /** Notes and controllers: they act at once. */
   protected abstract short(message: Uint8Array): void;
 
-  send(m: Uint8Array) {
+  send(m: Uint8Array, _at?: number) {
     if (this.faults.silent) return;
     if (m[0] !== 0xf0) return this.short(m);
     if (this.waiting) this.faults.dropped++;
@@ -40,14 +41,14 @@ export abstract class Simulator implements Port {
   }
   start() {
     let last = performance.now();
-    this.timer ??= setInterval(() => {
+    this.timer ??= every(() => {
       const n = Math.min(20, Math.floor((performance.now() - last) / this.loopMs));
       last = n === 20 ? performance.now() : last + n * this.loopMs;
       this.step(n);
     }, this.loopMs);
   }
   close() {
-    if (this.timer) clearInterval(this.timer);
+    this.timer?.();
     this.timer = null;
   }
 }

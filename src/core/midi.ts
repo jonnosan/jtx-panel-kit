@@ -1,0 +1,170 @@
+/** The browser's Web MIDI as a Port, and the owner's choice of ports. Rules, each from a fault met on a real page:
+ *
+ *  - Input and output are chosen apart: many interfaces name their two sides differently.
+ *  - Nothing is chosen for the owner: no first port by default. A port chosen before is found again by its name (ids change
+ *    between sessions), and only when exactly one port has that name.
+ *  - The page never changes port by itself. When the chosen port goes, the link says "unplugged" and sends nothing; when the
+ *    same port comes back (the same id, or the one port with its name) it is taken again and the link says "back", so the
+ *    session checks with a ping before anything else (`Session.recheck`). Another port appearing changes nothing.
+ *  - A port that won't open is "failed": on Windows most interfaces serve one program at a time, so another may have it.
+ *  - Incoming bytes go through the reassembler (port.ts): real-time bytes out, a SysEx in pieces joined.
+ *  - `send(message, at)` passes the time on to the browser, which sends it then.
+ *
+ *  The types below are the part of Web MIDI this file uses, so tests can drive it without a browser. */
+import { MidiReassembler, type Port } from "./port.js";
+
+export interface MidiPortLike {
+  readonly id: string;
+  readonly name: string | null;
+  readonly state: string;
+  open?(): Promise<unknown>;
+}
+export interface MidiInputLike extends MidiPortLike {
+  addEventListener(type: "midimessage", fn: (e: { data: Uint8Array | null }) => void): void;
+  removeEventListener(type: "midimessage", fn: (e: { data: Uint8Array | null }) => void): void;
+}
+export interface MidiOutputLike extends MidiPortLike {
+  send(data: number[] | Uint8Array, timestamp?: number): void;
+}
+interface PortMap<P> {
+  forEach(fn: (p: P) => void): void;
+  get(id: string): P | undefined;
+}
+export interface MidiAccessLike {
+  readonly inputs: PortMap<MidiInputLike>;
+  readonly outputs: PortMap<MidiOutputLike>;
+  addEventListener(type: "statechange", fn: (e: unknown) => void): void;
+  removeEventListener(type: "statechange", fn: (e: unknown) => void): void;
+}
+
+export type MidiSupport = { ok: true } | { ok: false; reason: "no-webmidi" | "safari" | "insecure" };
+/** Can this browser do Web MIDI with SysEx at all? Safari has none; Firefox asks for a site permission. */
+export function midiSupport(nav: { userAgent?: string; requestMIDIAccess?: unknown } = navigator, secure = globalThis.isSecureContext): MidiSupport {
+  const ua = nav.userAgent ?? "";
+  const safari = /Safari\//.test(ua) && !/(Chrome|Chromium|Edg|OPR|Firefox|FxiOS|CriOS)\//.test(ua);
+  if (typeof nav.requestMIDIAccess !== "function") return { ok: false, reason: safari ? "safari" : "no-webmidi" };
+  if (safari) return { ok: false, reason: "safari" };
+  if (secure === false) return { ok: false, reason: "insecure" };
+  return { ok: true };
+}
+/** Ask the browser for MIDI with SysEx. Only ever on the owner's click: it may ask for permission. */
+export const requestMidi = (nav: Navigator = navigator) => nav.requestMIDIAccess({ sysex: true }) as unknown as Promise<MidiAccessLike>;
+
+export interface Choice {
+  id: string;
+  name: string;
+}
+export type Link = "none" | "open" | "unplugged" | "failed";
+export type Side = "input" | "output";
+
+function list<P extends MidiPortLike>(m: PortMap<P>): Choice[] {
+  const out: Choice[] = [];
+  m.forEach((p) => p.state !== "disconnected" && out.push({ id: p.id, name: p.name ?? p.id }));
+  return out;
+}
+/** The port to stay on: the chosen id if it is there, else the one port with exactly the chosen name, else none. Never another. */
+export function samePort(ports: Choice[], chosen: Choice | null): Choice | null {
+  if (!chosen) return null;
+  const byId = ports.find((p) => p.id === chosen.id);
+  if (byId) return byId;
+  const named = ports.filter((p) => p.name === chosen.name);
+  return named.length === 1 ? (named[0] as Choice) : null;
+}
+
+/** The owner's choice of ports, and one Port over it that stays the same object while ports come and go. */
+export class MidiPorts {
+  chosen: Record<Side, Choice | null> = { input: null, output: null };
+  link: Link = "none";
+  /** why the link is "failed", in words */
+  problem = "";
+  /** messages not sent because no port was there */
+  unsent = 0;
+  readonly port: Port;
+  private input: MidiInputLike | null = null;
+  private output: MidiOutputLike | null = null;
+  private ears = new Set<(m: Uint8Array) => void>();
+  private watchers = new Set<(link: Link, back: boolean) => void>();
+  private readonly re = new MidiReassembler((m) => this.ears.forEach((e) => e(m)));
+  private readonly onMessage = (e: { data: Uint8Array | null }) => e.data && this.re.push(e.data);
+  private readonly onState = () => void this.follow();
+
+  /** @param remembered the names chosen last time (Q11); used only where exactly one port has the name */
+  constructor(private readonly access: MidiAccessLike, remembered: Partial<Record<Side, string>> = {}) {
+    access.addEventListener("statechange", this.onState);
+    for (const side of ["input", "output"] as const) {
+      const name = remembered[side];
+      if (name) this.chosen[side] = samePort(this.ports(side), { id: "", name });
+    }
+    const self = this;
+    this.port = {
+      get name() {
+        const i = self.chosen.input?.name, o = self.chosen.output?.name;
+        return i && o && i !== o ? `${i} / ${o}` : (i ?? o ?? "no port");
+      },
+      send: (m, at) => {
+        if (this.link !== "open" || !this.output) return void this.unsent++;
+        this.output.send(m, at);
+      },
+      listen: (fn) => (this.ears.add(fn), () => void this.ears.delete(fn)),
+      close: () => this.close(),
+    };
+    void this.follow();
+  }
+
+  ports(side: Side): Choice[] {
+    return side === "input" ? list(this.access.inputs) : list(this.access.outputs);
+  }
+  /** The owner's own choice; nothing else ever changes it. null: none. */
+  choose(side: Side, id: string | null): Promise<void> {
+    this.chosen[side] = id === null ? null : (this.ports(side).find((p) => p.id === id) ?? null);
+    this.problem = "";
+    return this.follow(true);
+  }
+  /** Told on every change of the link; `back` when the same port has returned or the owner chose another, so the unit must
+   *  be asked again before anything is sent. */
+  watch(fn: (link: Link, back: boolean) => void) {
+    this.watchers.add(fn);
+    return () => void this.watchers.delete(fn);
+  }
+
+  /** Take the chosen ports where they are now. */
+  private async follow(chose = false) {
+    const was = this.link;
+    const i = samePort(this.ports("input"), this.chosen.input);
+    const o = samePort(this.ports("output"), this.chosen.output);
+    if (!this.chosen.input || !this.chosen.output) return this.attach(null, null, "none", chose);
+    if (!i || !o) return this.attach(null, null, "unplugged", chose);
+    const input = this.access.inputs.get(i.id) ?? null, output = this.access.outputs.get(o.id) ?? null;
+    if (!input || !output) return this.attach(null, null, "unplugged", chose);
+    if (!chose && was === "open" && input.id === this.input?.id && output.id === this.output?.id) return;
+    try {
+      await Promise.all([input.open?.(), output.open?.()]);
+    } catch {
+      this.problem = "The port would not open. Another program may be using it: close it and choose the port again.";
+      return this.attach(null, null, "failed", chose);
+    }
+    this.chosen = { input: i, output: o }; // the same port with a new id
+    this.attach(input, output, "open", chose || was === "unplugged" || was === "failed");
+  }
+  private attach(input: MidiInputLike | null, output: MidiOutputLike | null, link: Link, back: boolean) {
+    if (input?.id !== this.input?.id) {
+      this.input?.removeEventListener("midimessage", this.onMessage);
+      this.re.reset();
+      input?.addEventListener("midimessage", this.onMessage);
+      this.input = input;
+    }
+    this.output = output;
+    const changed = link !== this.link || (back && link === "open");
+    this.link = link;
+    if (changed) for (const w of [...this.watchers]) w(link, back && link === "open");
+  }
+  /** What the reassembler dropped and took out, for the log's notes. */
+  get counts() {
+    return { dropped: this.re.dropped, realtime: this.re.realtime };
+  }
+  close() {
+    this.access.removeEventListener("statechange", this.onState);
+    this.attach(null, null, "none", false);
+    this.watchers.clear();
+  }
+}

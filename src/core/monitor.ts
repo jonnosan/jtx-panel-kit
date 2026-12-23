@@ -1,5 +1,7 @@
 /** The four-command SysEx monitor our firmwares share: ping, peek, poke, call. Pure functions, no I/O.
  *  Numbers are 7 bits a byte, low first; data is nibble pairs, high first. Header and limits belong to the device. */
+import { checkFree, type FreeArea } from "./memory.js";
+
 export const v7 = (n: number, k: number) => Array.from({ length: k }, (_, i) => Math.floor(n / 2 ** (7 * i)) & 127);
 export const from7 = (b: ArrayLike<number>, at: number, k: number) => {
   let n = 0;
@@ -25,8 +27,9 @@ export type Reply =
 const OPS = { ping: 0, peek: 1, poke: 2, call: 3 } as const;
 
 export class Monitor {
-  /** @param header from F0 on, @param max the most data bytes in one message */
-  constructor(readonly header: readonly number[], readonly max: number) {}
+  /** @param header from F0 on, @param max the most data bytes in one message, @param free where a poke may land (rule Q10);
+   *  without it no poke is made at all */
+  constructor(readonly header: readonly number[], readonly max: number, readonly free: readonly FreeArea[] = []) {}
 
   encode(r: Request): Uint8Array {
     const body =
@@ -36,6 +39,7 @@ export class Monitor {
       : [...v7(r.address, 5), ...r.args.flatMap((a) => v7(a, 5))];
     const n = r.op === "peek" ? r.length : r.op === "poke" ? r.data.length : 0;
     if (n > this.max) throw new RangeError(`${n} bytes: this unit takes at most ${this.max}`);
+    if (r.op === "poke") checkFree(this.free, r.address, r.data.length);
     return Uint8Array.from([...this.header, OPS[r.op], ...body, 0xf7]);
   }
 

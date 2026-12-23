@@ -1,5 +1,6 @@
 /** What the page may do with an AVE-100, as SysEx. Addresses are for firmware V1.2.0 with our USB-MIDI patch, read from code
  *  and run in an emulator; nothing here has been tried on a unit. */
+import { freeList } from "../../../src/core/memory.js";
 import { Monitor, type Reply, type Request } from "../../../src/core/monitor.js";
 import type { Exchange, Session } from "../../../src/core/session.js";
 import type { Describe } from "../../../src/core/log.js";
@@ -8,7 +9,9 @@ import panelJson from "./panel.json";
 
 export const panel = panelJson as unknown as PanelData;
 export const control = (id: string) => panel.controls.find((c) => c.id === id) as Control;
-export const monitor = new Monitor([0xf0, 0x7d, 0x41, 0x56], 256);
+/** Rule Q10: the one stretch the page may poke (plan A5). */
+export const FREE = freeList([{ from: 0x2001da00, to: 0x2001db00, proof: "set aside by our patch, past everything the stock image uses (code read, two reviewers; not yet on a unit)" }]);
+export const monitor = new Monitor([0xf0, 0x7d, 0x41, 0x56], 256, FREE);
 export const AT = { lights: 0x20013f48, lightsLength: 84, state: 0x20001340, stateLength: 180, scratch: 0x2001da00, button: 0x1e478, turn: 0x1e210, table: 0x2000140c } as const;
 export const FULL = 4095;
 export const GUIDE_CHANNEL = 8;
@@ -60,18 +63,18 @@ export function act(s: Session, id: string, a: Action, stateNow: Uint8Array): Pr
   if (!c || c.kind === "fixed") return Promise.reject(new RangeError(`${id} can't be worked from here`));
   if (c.kind === "knob" && a.do === "set") {
     const v = Math.max(0, Math.min(FULL, Math.round(a.value)));
-    return s.run((x) => turn(x, c.cc, v), { key: id });
+    return s.run((x) => turn(x, c.cc, v), { key: id, control: true });
   }
-  if (c.kind === "pad" && (a.do === "down" || a.do === "up")) return s.run((x) => turn(x, c.cc, a.do === "down" ? FULL : 0));
+  if (c.kind === "pad" && (a.do === "down" || a.do === "up")) return s.run((x) => turn(x, c.cc, a.do === "down" ? FULL : 0), { control: true });
   if (c.kind === "button") {
     const n = a.do === "press" ? c.press : a.do === "double" ? c.double : a.do === "long" ? c.long : undefined;
-    if (n !== undefined) return s.run((x) => event(x, n));
+    if (n !== undefined) return s.run((x) => event(x, n), { control: true });
   }
   if (c.kind === "switch" && a.do === "set")
     return s.run(async (x) => {
       const now = (await readState(x))[c.state] ?? stateNow[c.state] ?? 0;
       for (const e of switchEvents(c, now, a.value)) await event(x, e);
-    }, { key: id });
+    }, { key: id, control: true });
   return Promise.reject(new RangeError(`${id} has no such move`));
 }
 export const note = (n: number, on: boolean) => Uint8Array.of((on ? 0x90 : 0x80) | (GUIDE_CHANNEL - 1), n, on ? 100 : 0);

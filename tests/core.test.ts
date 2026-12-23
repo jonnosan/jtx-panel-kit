@@ -5,7 +5,7 @@ import { NoAnswer, Session } from "../src/core/session.js";
 import { Log } from "../src/core/log.js";
 import type { Port } from "../src/core/port.js";
 
-const mon = new Monitor([0xf0, 0x7d, 0x41, 0x56], 256);
+const mon = new Monitor([0xf0, 0x7d, 0x41, 0x56], 256, [{ from: 0, to: 0x1000, proof: "a test" }]);
 class Script implements Port {
   name = "script";
   sent: number[][] = [];
@@ -88,7 +88,7 @@ describe("the session", () => {
 });
 
 it("the kit names no device", () => {
-  for (const dir of ["src/core", "src/view"]) for (const f of readdirSync(dir)) expect(readFileSync(`${dir}/${f}`, "utf8"), f).not.toMatch(/apps\/|ave-?100|0x2001|audota/i);
+  for (const dir of ["src/core", "src/view"]) for (const f of readdirSync(dir)) expect(readFileSync(`${dir}/${f}`, "utf8"), f).not.toMatch(/apps\/|ave-?100|0x2001|audota|sr-?18|alesis|0x42e|0x1fd/i);
 });
 
 it("the log keeps no polling unless asked, cuts long messages and stays inside its size", () => {

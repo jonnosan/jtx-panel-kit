@@ -8,12 +8,15 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "dev:sr18": "APP=sr18 vite",
+    "build": "APP=ave100 vite build && APP=sr18 vite build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p .",
-    "single": "vite build && node tools/single.mjs"
+    "single": "APP=ave100 vite build && node tools/single.mjs"
   },
-  "dependencies": { "preact": "11.2.0" },
+  "dependencies": {
+    "preact": "11.2.0"
+  },
   "devDependencies": {
     "@types/node": "24.19.4",
     "typescript": "6.0.3",

@@ -28,7 +28,7 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(ROOT / "dist")))
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-SITE = f"http://127.0.0.1:{srv.server_port}/index.html"
+SITE = f"http://127.0.0.1:{srv.server_port}/ave100/index.html"
 
 
 def run(browser, url, width, height, name):

@@ -1,0 +1,571 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { Busy } from "../src/core/busy.js";
+import { KeepAwake, guardJobs, holdUnit } from "../src/core/guards.js";
+import { Keys, keyRules, type KeySender } from "../src/core/keys.js";
+import { checkFree, freeList, NotFree } from "../src/core/memory.js";
+import { MidiPorts, samePort, type MidiAccessLike, type MidiInputLike, type MidiOutputLike } from "../src/core/midi.js";
+import { Monitor, from7 } from "../src/core/monitor.js";
+import { Inbox, MidiReassembler, type Port } from "../src/core/port.js";
+import { NoAnswer, Refused, Session, type Exchange } from "../src/core/session.js";
+import { later, resetTimers, sleep, timersInWorker, yieldNow, type TimerWorker } from "../src/core/timer.js";
+import { Log } from "../src/core/log.js";
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const mon = new Monitor([0xf0, 0x7d, 0x01], 64, freeList([{ from: 0x100, to: 0x200, proof: "a test area" }]));
+const call = (a: number) => mon.encode({ op: "call", address: a, args: [] });
+const result = (m: Uint8Array) => {
+  const r = mon.decodeReply(m);
+  return r?.op === "call" ? r.result : undefined;
+};
+const ping = { message: mon.encode({ op: "ping" }), match: (m: Uint8Array) => (mon.decodeReply(m)?.op === "ping" ? true : undefined) };
+
+/** A unit that answers every ping and call after `after` ms, and keeps what it was sent. */
+class Unit implements Port {
+  name = "test unit";
+  sent: Uint8Array[] = [];
+  at: (number | undefined)[] = [];
+  silent = false;
+  after = 1;
+  ears = new Set<(m: Uint8Array) => void>();
+  send(m: Uint8Array, at?: number) {
+    this.sent.push(m);
+    this.at.push(at);
+    if (this.silent) return;
+    const r = mon.decodeRequest(m);
+    const reply = r?.op === "ping" ? mon.encodeReply({ op: "ping", info: [1] }) : r?.op === "call" ? mon.encodeReply({ op: "call", result: r.address }) : null;
+    if (reply) setTimeout(() => this.ears.forEach((e) => e(reply)), this.after);
+  }
+  listen(f: (m: Uint8Array) => void) {
+    this.ears.add(f);
+    return () => void this.ears.delete(f);
+  }
+  close() {}
+  /** the addresses of the calls sent, pings left out */
+  calls() {
+    return this.sent.filter((m) => mon.decodeRequest(m)?.op === "call").map((m) => from7(m, 4, 5));
+  }
+  pings() {
+    return this.sent.filter((m) => mon.decodeRequest(m)?.op === "ping").length;
+  }
+}
+const DOWN = 1000, UP = 2000, INC = 16, DEC = 8, MUTE = 48, STOP = 19, FROZE = 9;
+const sender: KeySender = {
+  down: (x: Exchange, code: number) => x(call(DOWN + code), result),
+  up: (x: Exchange, code: number) => x(call(UP + code), result),
+  name: (c) => `key ${c}`,
+};
+const rules = keyRules({ refused: { [FROZE]: "it froze the unit twice" }, latchable: [MUTE], wheel: { inc: INC, dec: DEC, most: 12 }, stop: STOP });
+function rig(o: { timeoutMs?: number } = {}) {
+  const u = new Unit();
+  const s = new Session(u, ping, o.timeoutMs ?? 100, undefined, { refused: rules.refused });
+  const k = new Keys(s, { ...sender, upAtOnce: (c) => (u.send(call(UP + c)), true) }, rules);
+  return { u, s, k };
+}
+const settle = async (s: Session, ms = 40) => {
+  await wait(ms);
+  await s.run(async () => 0);
+};
+
+afterEach(() => resetTimers());
+
+describe("G1 the port: whole messages", () => {
+  it("joins a SysEx split over several pieces and takes real-time bytes out of it", () => {
+    const got: number[][] = [];
+    const r = new MidiReassembler((m) => got.push(Array.from(m)));
+    r.push([0xf0, 0x7d, 0xf8, 1]);
+    r.push([2, 0xfe]);
+    r.push([3, 0xf7, 0xf8]);
+    expect(got).toEqual([[0xf0, 0x7d, 1, 2, 3, 0xf7]]);
+    expect(r.realtime).toBe(3);
+  });
+  it("expands running status, drops junk and a SysEx cut short", () => {
+    const got: number[][] = [];
+    const r = new MidiReassembler((m) => got.push(Array.from(m)));
+    r.push([5, 6, 0x90, 60, 100, 62, 0, 0xf0, 1, 2, 0x80, 60, 0, 0xf7]);
+    expect(got).toEqual([[0x90, 60, 100], [0x90, 62, 0], [0x80, 60, 0]]);
+    expect(r.dropped).toBe(2 + 3 + 1);
+  });
+  it("an inbox receives with a time-out and drains", async () => {
+    const u = new Unit();
+    const box = new Inbox(u);
+    u.ears.forEach((e) => e(Uint8Array.of(1)));
+    u.ears.forEach((e) => e(Uint8Array.of(2)));
+    expect(Array.from((await box.recv(10)) ?? [])).toEqual([1]);
+    box.drain();
+    expect(await box.recv(10)).toBeNull();
+    setTimeout(() => u.ears.forEach((e) => e(Uint8Array.of(3))), 5);
+    expect(Array.from((await box.recv(100)) ?? [])).toEqual([3]);
+    box.close();
+  });
+});
+
+/** A browser's MIDI, by hand: ports can be plugged, unplugged and made to refuse to open. */
+class FakeMidi implements MidiAccessLike {
+  ins = new Map<string, MidiInputLike & { state: string; feed(d: number[]): void }>();
+  outs = new Map<string, MidiOutputLike & { state: string; got: { d: number[]; at?: number }[]; refuse: boolean }>();
+  ears = new Set<(e: unknown) => void>();
+  inputs = { forEach: (f: (p: MidiInputLike) => void) => this.ins.forEach((p) => f(p)), get: (id: string) => this.ins.get(id) };
+  outputs = { forEach: (f: (p: MidiOutputLike) => void) => this.outs.forEach((p) => f(p)), get: (id: string) => this.outs.get(id) };
+  addEventListener(_t: "statechange", f: (e: unknown) => void) {
+    this.ears.add(f);
+  }
+  removeEventListener(_t: "statechange", f: (e: unknown) => void) {
+    this.ears.delete(f);
+  }
+  plug(id: string, name: string) {
+    const fns = new Set<(e: { data: Uint8Array | null }) => void>();
+    this.ins.set(id, {
+      id, name, state: "connected",
+      addEventListener: (_t, f) => void fns.add(f), removeEventListener: (_t, f) => void fns.delete(f),
+      feed: (d) => fns.forEach((f) => f({ data: Uint8Array.from(d) })),
+    });
+    const out = { id, name, state: "connected", got: [] as { d: number[]; at?: number }[], refuse: false,
+      open: async () => { if (out.refuse) throw new Error("in use"); },
+      send: (d: number[] | Uint8Array, at?: number) => void out.got.push({ d: Array.from(d), ...(at !== undefined ? { at } : {}) }) };
+    this.outs.set(id, out);
+    this.ears.forEach((e) => e({}));
+  }
+  unplug(id: string) {
+    this.ins.delete(id);
+    this.outs.delete(id);
+    this.ears.forEach((e) => e({}));
+  }
+}
+const tick = () => wait(0);
+
+describe("G1 choosing ports", () => {
+  it("chooses nothing by itself: no first port, nothing sent", async () => {
+    const midi = new FakeMidi();
+    midi.plug("a", "Interface A");
+    midi.plug("b", "Interface B");
+    const p = new MidiPorts(midi);
+    await tick();
+    expect([p.link, p.chosen.input, p.chosen.output]).toEqual(["none", null, null]);
+    p.port.send(Uint8Array.of(0xf0, 0xf7));
+    expect([midi.outs.get("a")?.got.length, midi.outs.get("b")?.got.length, p.unsent]).toEqual([0, 0, 1]);
+  });
+  it("finds a remembered port by its name, only when one port has it", async () => {
+    const midi = new FakeMidi();
+    midi.plug("x1", "Unit");
+    midi.plug("x2", "Other");
+    const p = new MidiPorts(midi, { input: "Unit", output: "Unit" });
+    await tick();
+    expect([p.link, p.chosen.output?.id]).toEqual(["open", "x1"]);
+    midi.plug("x3", "Unit");
+    const q = new MidiPorts(midi, { input: "Unit", output: "Unit" });
+    await tick();
+    expect(q.link).toBe("none");
+    expect(samePort([{ id: "1", name: "A" }], { id: "9", name: "B" })).toBeNull();
+  });
+  it("in and out apart; sends with the time given; the reassembler in front of the input", async () => {
+    const midi = new FakeMidi();
+    midi.plug("i", "Unit In");
+    midi.plug("o", "Unit Out");
+    const p = new MidiPorts(midi);
+    const seen: string[] = [];
+    p.watch((l, back) => seen.push(`${l}${back ? " back" : ""}`));
+    await p.choose("input", "i");
+    expect(p.link).toBe("none");
+    await p.choose("output", "o");
+    expect(seen).toEqual(["open back"]);
+    p.port.send(Uint8Array.of(0x90, 60, 1), 1234.5);
+    expect(midi.outs.get("o")?.got).toEqual([{ d: [0x90, 60, 1], at: 1234.5 }]);
+    expect(midi.outs.get("i")?.got).toEqual([]);
+    const got: number[][] = [];
+    p.port.listen((m) => got.push(Array.from(m)));
+    midi.ins.get("i")?.feed([0xf0, 1, 0xf8]);
+    midi.ins.get("i")?.feed([2, 0xf7]);
+    expect(got).toEqual([[0xf0, 1, 2, 0xf7]]);
+    expect(p.port.name).toBe("Unit In / Unit Out");
+  });
+  it("never switches port: unplugged sends nothing, another port changes nothing, the same port back is taken again", async () => {
+    const midi = new FakeMidi();
+    midi.plug("u", "Unit");
+    midi.plug("v", "Something else");
+    const p = new MidiPorts(midi);
+    const seen: string[] = [];
+    p.watch((l, back) => seen.push(`${l}${back ? " back" : ""}`));
+    await p.choose("input", "u");
+    await p.choose("output", "u");
+    midi.unplug("u");
+    await tick();
+    expect(p.link).toBe("unplugged");
+    p.port.send(Uint8Array.of(0xf0, 0xf7));
+    expect(midi.outs.get("v")?.got).toEqual([]);
+    midi.plug("w", "Third");
+    await tick();
+    expect([p.link, p.chosen.output?.name]).toEqual(["unplugged", "Unit"]);
+    midi.plug("u2", "Unit"); // the same interface back, with a new id
+    await tick();
+    expect([p.link, p.chosen.output?.id]).toEqual(["open", "u2"]);
+    expect(seen).toEqual(["open back", "unplugged", "open back"]);
+    p.port.send(Uint8Array.of(0xf0, 0xf7));
+    expect(midi.outs.get("u2")?.got.length).toBe(1);
+  });
+  it("a port that won't open is 'failed', with the likely reason", async () => {
+    const midi = new FakeMidi();
+    midi.plug("u", "Unit");
+    const out = midi.outs.get("u");
+    if (out) out.refuse = true;
+    const p = new MidiPorts(midi);
+    await p.choose("input", "u");
+    await p.choose("output", "u");
+    expect(p.link).toBe("failed");
+    expect(p.problem).toMatch(/another program/i);
+  });
+  it("with a session: unplugged fails what waits; back, only a ping goes first", async () => {
+    const u = new Unit();
+    const s = new Session(u, ping, 100);
+    expect(await s.run((x) => x(call(5), result))).toBe(5);
+    u.after = 50;
+    const waiting = s.run((x) => x(call(6), result));
+    await wait(5);
+    s.unplugged();
+    await expect(waiting).rejects.toThrow(NoAnswer);
+    await expect(s.run((x) => x(call(7), result))).rejects.toThrow(NoAnswer);
+    expect(s.status.phase).toBe("unplugged");
+    u.after = 1;
+    s.recheck();
+    const before = u.sent.length;
+    expect(await s.run((x) => x(call(8), result))).toBe(8);
+    expect(u.sent.slice(before).map((m) => mon.decodeRequest(m)?.op)).toEqual(["ping", "call"]);
+  });
+});
+
+class FakeWorker implements TimerWorker {
+  onmessage: ((ev: { data: unknown }) => void) | null = null;
+  onerror: ((ev: { preventDefault?(): void }) => void) | null = null;
+  timers = new Map<number, ReturnType<typeof setTimeout>>();
+  posted = 0;
+  postMessage(m: { id: number; ms?: number }) {
+    this.posted++;
+    if (m.ms === undefined) return clearTimeout(this.timers.get(m.id));
+    this.timers.set(m.id, setTimeout(() => this.onmessage?.({ data: m.id }), m.ms));
+  }
+}
+
+describe("G2 timers", () => {
+  it("run on the worker where there is one", async () => {
+    const w = new FakeWorker();
+    resetTimers(() => w);
+    let n = 0;
+    later(() => n++, 5);
+    const cancel = later(() => (n += 10), 5);
+    cancel();
+    await wait(20);
+    expect([n, timersInWorker(), w.posted]).toEqual([1, true, 3]);
+  });
+  it("fall back to the page's timers with no worker, and move waiting ones over when it dies", async () => {
+    resetTimers(() => null);
+    let n = 0;
+    later(() => n++, 2);
+    await wait(10);
+    expect([n, timersInWorker()]).toEqual([1, false]);
+    const w = new FakeWorker();
+    resetTimers(() => w);
+    later(() => n++, 10);
+    w.onerror?.({});
+    for (const t of w.timers.values()) clearTimeout(t);
+    await wait(25);
+    expect([n, timersInWorker()]).toEqual([2, false]);
+  });
+  it("sleep can be cut short; yieldNow lets other tasks run", async () => {
+    const ac = new AbortController();
+    const s = sleep(1000, ac.signal);
+    ac.abort(new Error("stop"));
+    await expect(s).rejects.toThrow("stop");
+    let ran = false;
+    setTimeout(() => (ran = true), 0);
+    await yieldNow();
+    await yieldNow();
+    expect(ran).toBe(true);
+  });
+  it("the session times out on them", async () => {
+    const w = new FakeWorker();
+    resetTimers(() => w);
+    const u = new Unit();
+    u.silent = true;
+    const s = new Session(u, ping, 20);
+    await expect(s.run((x) => x(call(1), result))).rejects.toThrow(NoAnswer);
+    expect(w.posted).toBeGreaterThan(0);
+  });
+});
+
+describe("G3 busy", () => {
+  it("is a counter: nested reasons, each with its own end", () => {
+    const b = new Busy();
+    const a = b.begin("backing up");
+    const c = b.begin("reading a bank");
+    expect([b.count, b.why]).toEqual([2, "backing up"]);
+    a();
+    a();
+    expect([b.count, b.why]).toEqual([1, "reading a bank"]);
+    c();
+    expect([b.count, b.why]).toEqual([0, null]);
+  });
+  it("controls are refused with the reason; polling waits and goes on after", async () => {
+    const u = new Unit();
+    const s = new Session(u, ping, 100);
+    const end = s.busy.begin("the unit is busy saving");
+    expect(s.status.busy).toBe("the unit is busy saving");
+    await expect(s.run((x) => x(call(1), result), { control: true })).rejects.toThrow(/saving/);
+    let polled = false;
+    const poll = s.run(async (x) => ((polled = true), x(call(2), result)), { low: true });
+    expect(await s.run((x) => x(call(3), result))).toBe(3); // a read of the job's own may go
+    await wait(20);
+    expect(polled).toBe(false);
+    end();
+    expect(await poll).toBe(2);
+    expect(s.status.busy).toBeNull();
+  });
+  it("a reason may hold nothing back (the unit playing), and a long job is refused while any is open", async () => {
+    const u = new Unit();
+    const s = new Session(u, ping, 100);
+    const playing = s.busy.begin("the unit is playing", { controls: false, polls: false });
+    expect(await s.run((x) => x(call(1), result), { control: true })).toBe(1);
+    expect(await s.run((x) => x(call(2), result), { low: true })).toBe(2);
+    await expect(s.job("backing up", async () => 0)).rejects.toThrow(Refused);
+    playing();
+    const job = s.job("backing up", async (x) => {
+      await expect(s.run((y) => y(call(9), result), { control: true })).rejects.toThrow(/backing up/);
+      return x(call(4), result);
+    });
+    expect(await job).toBe(4);
+    expect(s.busy.count).toBe(0);
+  });
+  it("another tab holding the unit: busy only after the grace, free when it lets go", async () => {
+    let held = true;
+    let letGo: () => void = () => undefined;
+    const locks = {
+      request: async (_n: string, o: { ifAvailable?: boolean; signal?: AbortSignal }, fn: (l: unknown) => Promise<unknown>) => {
+        if (o.ifAvailable) return fn(held ? null : {});
+        await new Promise<void>((r) => (letGo = r));
+        return fn({});
+      },
+    };
+    const b = new Busy();
+    const release = holdUnit("unit", b, { graceMs: 30, locks });
+    await wait(10);
+    expect(b.why).toBeNull();
+    await wait(40);
+    expect(b.why).toMatch(/another tab/i);
+    held = false;
+    letGo();
+    await wait(5);
+    expect(b.why).toBeNull();
+    release();
+  });
+  it("a long job keeps the screen awake and asks before the tab closes", async () => {
+    const added: string[] = [];
+    const win = { addEventListener: () => void added.push("on"), removeEventListener: () => void added.push("off") };
+    let taken = 0;
+    const doc = { visibilityState: "visible", addEventListener: () => undefined, removeEventListener: () => undefined };
+    const awake = new KeepAwake(doc, { wakeLock: { request: async () => (taken++, { released: false, release: async () => undefined }) } });
+    const u = new Unit();
+    const s = new Session(u, ping, 100);
+    const stop = guardJobs(s, { awake, win });
+    await s.job("backing up", async (x) => {
+      await wait(5);
+      expect(awake.held).toBe(true);
+      return x(call(1), result);
+    });
+    expect([added, taken, awake.held]).toEqual([["on", "off"], 1, false]);
+    stop();
+  });
+});
+
+describe("G4 held keys", () => {
+  it("down and up for any key, in order", async () => {
+    const { u, s, k } = rig();
+    k.down(21);
+    k.down(22);
+    k.up(22);
+    k.up(21);
+    await settle(s);
+    expect(u.calls()).toEqual([DOWN + 21, DOWN + 22, UP + 22, UP + 21]);
+    expect(k.state().down.size).toBe(0);
+  });
+  it("latch: a latchable key stays down until pressed again; others are pressed, not held", async () => {
+    const { u, s, k } = rig();
+    k.down(MUTE, { latch: true });
+    k.up(MUTE);
+    await settle(s);
+    expect([...k.state().latched]).toEqual([MUTE]);
+    expect(u.calls()).toEqual([DOWN + MUTE]);
+    k.down(MUTE);
+    k.up(MUTE);
+    await settle(s);
+    expect(u.calls()).toEqual([DOWN + MUTE, UP + MUTE]);
+    k.setLatchMode(true);
+    k.down(45);
+    k.up(45);
+    await settle(s);
+    expect(k.state().note?.text).toMatch(/pressed, not held/);
+    expect(u.calls().slice(2)).toEqual([DOWN + 45, UP + 45]);
+  });
+  it("release all, and the stop key lets go of everything before it goes", async () => {
+    const { u, s, k } = rig();
+    k.down(MUTE, { latch: true });
+    k.down(30);
+    await settle(s);
+    k.releaseAll();
+    await settle(s);
+    expect(u.calls()).toEqual([DOWN + MUTE, DOWN + 30, UP + MUTE, UP + 30]);
+    k.down(MUTE, { latch: true });
+    await settle(s);
+    k.press(STOP);
+    await settle(s);
+    expect(u.calls().slice(4)).toEqual([DOWN + MUTE, UP + MUTE, DOWN + STOP, UP + STOP]);
+  });
+  it("lets go on busy (the ups still go), on the port going (says the unit may hold it) and on the tab closing", async () => {
+    const { u, s, k } = rig();
+    k.down(MUTE, { latch: true });
+    await settle(s);
+    const end = s.busy.begin("backing up");
+    await settle(s);
+    expect(u.calls()).toEqual([DOWN + MUTE, UP + MUTE]);
+    end();
+    k.down(MUTE, { latch: true });
+    await settle(s);
+    s.unplugged();
+    expect(k.state().note?.text).toMatch(/may still hold/);
+    expect(k.state().latched.size).toBe(0);
+    s.recheck();
+    k.down(MUTE, { latch: true });
+    await settle(s);
+    const before = u.calls().length;
+    expect(k.releaseAtOnce()).toBe(true);
+    expect(u.calls().slice(before)).toEqual([UP + MUTE]);
+  });
+  it("the unit going silent: the ups go as soon as it answers again", async () => {
+    const { u, s, k } = rig({ timeoutMs: 30 });
+    k.down(MUTE, { latch: true });
+    await settle(s);
+    u.silent = true;
+    await s.run((x) => x(call(1), result)).catch(() => undefined);
+    expect(s.status.phase).toBe("silent");
+    expect(k.state().note?.text).toMatch(/as soon as it answers/);
+    u.silent = false;
+    expect(u.calls().includes(UP + MUTE)).toBe(false);
+    await s.run((x) => x(call(2), result)); // the next poll: a ping, and it answers
+    await settle(s);
+    expect(u.calls().slice(-2)).toEqual([2, UP + MUTE]);
+  });
+  it("a key held down by hand too long is let go", async () => {
+    const u = new Unit();
+    const s = new Session(u, ping, 100);
+    const k = new Keys(s, sender, keyRules({ holdMs: 30 }));
+    k.down(21);
+    await settle(s, 60);
+    expect(u.calls()).toEqual([DOWN + 21, UP + 21]);
+    k.up(21); // the late pointer-up sends nothing more
+    await settle(s);
+    expect(u.calls().length).toBe(2);
+    expect(k.state().note?.text).toMatch(/let it go/);
+  });
+});
+
+describe("G5 the data wheel", () => {
+  it("steps add up while waiting, are bounded, and go one at a time", async () => {
+    const { u, s, k } = rig();
+    u.after = 5;
+    for (let i = 0; i < 5; i++) k.turn(1);
+    k.turn(-2);
+    await settle(s, 120);
+    expect(u.calls()).toEqual([DOWN + INC, UP + INC, DOWN + INC, UP + INC, DOWN + INC, UP + INC]);
+    k.turn(40);
+    expect(k.state().pending).toBeGreaterThanOrEqual(11); // 12 wait; the first may be on its way already
+    expect(k.state().note?.text).toMatch(/at most 12/);
+  });
+  it("its steps are dropped on stop, busy and the port going", async () => {
+    const { u, s, k } = rig();
+    u.after = 10;
+    k.turn(6);
+    await wait(3);
+    k.press(STOP);
+    await settle(s, 80);
+    expect(u.calls().filter((c) => c === DOWN + INC).length).toBeLessThanOrEqual(1);
+    k.turn(6);
+    s.busy.begin("backing up");
+    expect(k.state().pending).toBe(0);
+    k.turn(1);
+    expect(k.state().note?.text).toMatch(/backing up/);
+  });
+  it("a wheel kept turning can't hold a key back", async () => {
+    const { u, s, k } = rig();
+    const spin = setInterval(() => k.turn(1), 1);
+    await wait(10);
+    k.press(30);
+    await wait(40);
+    clearInterval(spin);
+    const c = u.calls();
+    const at = c.indexOf(DOWN + 30);
+    expect(at).toBeGreaterThan(0);
+    expect(at).toBeLessThan(8); // behind at most the step in flight and the next
+    await settle(s, 120);
+  });
+  it("a knob kept moving goes to the back: it can't overtake a command sent before it, nor starve it", async () => {
+    const u = new Unit();
+    const s = new Session(u, ping, 100);
+    const all: Promise<unknown>[] = [];
+    all.push(s.run((x) => x(call(1), result)));
+    all.push(s.run((x) => x(call(500), result), { key: "cutoff" }));
+    all.push(s.run((x) => x(call(2), result)));
+    all.push(s.run((x) => x(call(501), result), { key: "cutoff" }));
+    await Promise.all(all);
+    expect(u.calls()).toEqual([1, 2, 501]);
+    let v = 600;
+    const spin = setInterval(() => void s.run((x) => x(call(v++), result), { key: "cutoff" }), 1);
+    await wait(8);
+    const button = s.run((x) => x(call(3), result));
+    expect(await button).toBe(3);
+    clearInterval(spin);
+    await settle(s);
+    expect(u.calls().filter((c) => c >= 600).length).toBeGreaterThan(0);
+  });
+});
+
+describe("G7 refused codes", () => {
+  it("are never sent: down, up, latch, wheel, or straight to the session", async () => {
+    const { u, s, k } = rig();
+    k.down(FROZE);
+    k.up(FROZE);
+    k.down(FROZE, { latch: true });
+    k.press(FROZE);
+    expect(k.state().note?.text).toMatch(/froze the unit twice/);
+    await expect(s.run((x) => x(call(DOWN + FROZE), result), { code: FROZE })).rejects.toThrow(Refused);
+    const w = new Keys(s, sender, keyRules({ refused: { [INC]: "no" }, wheel: { inc: INC, dec: DEC, most: 4 } }));
+    w.turn(1);
+    w.turn(-1);
+    await settle(s);
+    expect(u.calls()).toEqual([]);
+  });
+});
+
+describe("G8 memory proven free", () => {
+  it("lists are checked, and only pokes wholly inside one area go", () => {
+    expect(() => freeList([{ from: 10, to: 10, proof: "x" }])).toThrow();
+    expect(() => freeList([{ from: 0, to: 10, proof: " " }])).toThrow();
+    expect(() => freeList([{ from: 0, to: 10, proof: "a" }, { from: 5, to: 20, proof: "b" }])).toThrow(/overlaps/);
+    const free = freeList([{ from: "0x100", to: "0x200", proof: "a" }]);
+    expect(() => checkFree(free, 0x100, 0x100)).not.toThrow();
+    expect(() => checkFree(free, 0x1ff, 2)).toThrow(NotFree);
+    expect(() => checkFree(free, 0xff, 1)).toThrow(NotFree);
+  });
+  it("the monitor refuses a poke outside it before any byte is made, and with no list refuses every poke", () => {
+    expect(() => mon.encode({ op: "poke", address: 0x1f0, data: new Uint8Array(32) })).toThrow(NotFree);
+    expect(mon.encode({ op: "poke", address: 0x1e0, data: new Uint8Array(32) }).length).toBeGreaterThan(64);
+    expect(() => new Monitor([0xf0, 0x7d], 64).encode({ op: "poke", address: 0, data: Uint8Array.of(1) })).toThrow(NotFree);
+  });
+});
+
+describe("the log", () => {
+  it("folds a run of one group into a counting line and keeps only the header of hidden contents", () => {
+    const log = new Log((_d, m) => (m[0] === 2 ? { text: "block", group: "firmware blocks", hidden: 3 } : { text: "other" }), 2048);
+    log.add("out", Uint8Array.of(1));
+    for (let i = 0; i < 50; i++) log.add("out", new Uint8Array(100).fill(2));
+    log.add("out", Uint8Array.of(1));
+    expect(log.entries.map((e) => [e.count, e.bytes.length])).toEqual([[1, 1], [50, 3], [1, 1]]);
+    expect(log.entries[1]?.text).toBe("firmware blocks: 50 messages, 5,000 bytes");
+  });
+});

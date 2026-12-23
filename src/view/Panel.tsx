@@ -1,6 +1,8 @@
-/** Draws a front panel from its data and turns hands into actions. It knows no MIDI: values and lights in, actions out. */
-import { useRef } from "preact/hooks";
-import type { Action, Button, Control, Fixed, Knob, Pad, PanelData, Switch } from "./types.js";
+/** Draws a front panel from its data and turns hands into actions. It knows no MIDI: values and lights in, actions out.
+ *  For screen readers "lit" and "pressed" are kept apart: a light is said in the label; `aria-pressed` is used only for a key
+ *  that can be held (latched), never for a momentary key or pad. Codes the data file refuses are drawn out of reach, with why. */
+import { useRef, useState } from "preact/hooks";
+import type { Action, Button, Control, Fixed, Key, Knob, Pad, PanelData, Screen, Switch, Wheel } from "./types.js";
 
 interface Props {
   data: PanelData;
@@ -11,6 +13,10 @@ interface Props {
   say: (c: Control) => string;
   linked: boolean;
   act: (id: string, a: Action) => void;
+  /** a key's state: "down" while its down has gone out, "latched" while held by its latch */
+  held?: (c: Key) => "down" | "latched" | null;
+  /** a text screen's text: rows split at "\n", or cut every `cols` characters */
+  text?: (c: Screen) => string;
 }
 /** LED values are linear and look dim on a screen: keep the hue, lift the level. */
 function lit(l: Uint8Array, n: number | undefined) {
@@ -30,11 +36,16 @@ export function Panel(p: Props) {
     : c.kind === "switch" ? <SwitchView key={c.id} c={c} p={p} />
     : c.kind === "pad" ? <PadView key={c.id} c={c} p={p} />
     : c.kind === "button" ? <ButtonView key={c.id} c={c} p={p} />
+    : c.kind === "key" ? <KeyView key={c.id} c={c} p={p} />
+    : c.kind === "wheel" ? <WheelView key={c.id} c={c} p={p} />
+    : c.kind === "screen" ? <ScreenView key={c.id} c={c} p={p} />
     : <FixedView key={c.id} c={c} p={p} />;
   return (
     <svg class={`panel ${p.linked ? "" : "unlinked"}`} viewBox={`${x} ${y} ${w} ${h}`} role="group" aria-label={`${p.data.device} front panel`}>
       {p.data.shapes.map((s) =>
-        s.look === "band"
+        s.look === "lamp"
+          ? <circle key={`${s.x},${s.y}`} class="shape lamp" cx={s.x + s.w / 2} cy={s.y + s.h / 2} r={s.w / 2} />
+          : s.look === "band"
           ? <path key="band" class="shape band" d={`M${s.x} ${s.y + s.h}V${s.y + s.r}a${s.r} ${s.r} 0 0 1 ${s.r} ${-s.r}h${s.w - 2 * s.r}a${s.r} ${s.r} 0 0 1 ${s.r} ${s.r}V${s.y + s.h}Z`} />
           : <rect key={`${s.x},${s.y}`} class={`shape ${s.look}`} x={s.x} y={s.y} width={s.w} height={s.h} rx={s.r} />,
       )}
@@ -205,7 +216,7 @@ function PadView({ c, p }: { c: Pad; p: Props }) {
   const mid = c.x + c.size / 2, under = c.y + c.size + 32, half = c.label.length * 8.2;
   return (
     <g
-      class="control pad" role="button" tabindex={0} aria-label={`${c.label} pad: ${p.say(c)}`} aria-pressed={p.value(c) === 1}
+      class="control pad" role="button" tabindex={0} aria-label={`${c.label} pad: ${p.say(c)}${l ? ", lit" : ""}`}
       onPointerDown={(e) => {
         e.currentTarget.setPointerCapture(e.pointerId);
         press(true);
@@ -237,6 +248,138 @@ function FixedView({ c, p }: { c: Fixed; p: Props }) {
       <rect class="pointer" x={c.x - 2.5} y={c.y - 22} width={5} height={12} />
       <text class="t" x={c.x - 60} y={c.y + 7} font-size={20} text-anchor="end">{c.label}</text>
       <text class="t small" x={c.x} y={c.y + 56} font-size={14} text-anchor="middle">by hand only</text>
+    </g>
+  );
+}
+
+/** Why the data file refuses `code`, or undefined. */
+export const refusedOf = (data: PanelData, code: number) => data.rules?.refused?.[String(code)];
+
+function KeyView({ c, p }: { c: Key; p: Props }) {
+  const l = lit(p.lights, c.lights?.[0]);
+  const why = refusedOf(p.data, c.code);
+  const latchable = p.data.rules?.latchable?.includes(c.code) ?? false;
+  const state = p.held?.(c) ?? null;
+  const down = useRef(false);
+  const set = (on: boolean, shift = false) => {
+    if (why || down.current === on) return;
+    down.current = on;
+    p.act(c.id, on ? { do: "down", latch: shift } : { do: "up" });
+  };
+  const name = c.name ?? c.label.replace("/\n", "/").replace("\n", " ");
+  const said = `${name}${c.look === "pad" ? " pad" : ""}${why ? ` (not sent: ${why})` : ""}${l ? ", lit" : ""}${c.untested ? ", untested on a unit" : ""}`;
+  const lines = c.label.split("\n");
+  const most = Math.max(...lines.map((t) => t.length), 1);
+  const pad = c.look === "pad";
+  const fs = pad ? Math.min(c.h * 0.2, (c.w * 1.5) / most, 24) : Math.min(c.h * (lines.length > 1 ? 0.3 : 0.4), (c.w * 1.55) / most, 22);
+  const x0 = c.x - c.w / 2, y0 = c.y - c.h / 2;
+  const top = pad ? c.y + c.h / 2 - 12 - fs * (lines.length - 1) * 1.1 : c.y - ((lines.length - 1) * fs * 1.05) / 2 + fs * 0.35 - (c.sub ? fs * 0.45 : 0) + (c.arrow ? fs * 0.45 : 0);
+  return (
+    <g
+      class={`control key ${pad ? "pad" : "plain"} ${state ?? ""} ${why ? "refused" : ""}`} role="button" tabindex={0} aria-label={said}
+      aria-disabled={why ? "true" : undefined} aria-pressed={latchable ? (state === "latched" ? "true" : "false") : undefined} data-code={c.code}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        set(true, e.shiftKey);
+      }}
+      onPointerUp={() => set(false)} onPointerCancel={() => set(false)} onBlur={() => set(false)}
+      onKeyDown={(e) => {
+        if (!enter(e)) return;
+        e.preventDefault();
+        if (!e.repeat) set(true, e.shiftKey);
+      }}
+      onKeyUp={(e) => enter(e) && set(false)}
+    >
+      <title>{[said, c.hint, latchable && !why ? "Shift+click holds it down" : ""].filter(Boolean).join(". ")}</title>
+      {l && <rect x={x0 - 6} y={y0 - 6} width={c.w + 12} height={c.h + 12} rx={pad ? 14 : 10} fill={l.color} opacity={0.3 * l.level} />}
+      <rect class="cap" x={x0} y={y0} width={c.w} height={c.h} rx={pad ? 10 : 6} />
+      {state === "latched" && <rect class="latch" x={x0 + 3} y={y0 + 3} width={c.w - 6} height={c.h - 6} rx={pad ? 8 : 4} />}
+      {c.arrow && <path class="arrow" d={c.arrow === "up" ? `M${c.x - fs * 0.4} ${top - fs * 1.05}h${fs * 0.8}l${-fs * 0.4} ${-fs * 0.6}Z` : `M${c.x - fs * 0.4} ${top - fs * 1.65}h${fs * 0.8}l${-fs * 0.4} ${fs * 0.6}Z`} />}
+      {lines.map((t, i) => (
+        <text key={i} class="t keytext" x={c.x} y={top + i * fs * 1.08} font-size={fs} text-anchor="middle">{t}</text>
+      ))}
+      {c.sub && <text class="t keysub" x={c.x} y={top + (lines.length - 1) * fs * 1.08 + fs * 0.95} font-size={fs * 0.62} text-anchor="middle">{c.sub}</text>}
+      {c.corner && <text class="t keycorner" x={x0 + c.w - 9} y={y0 + 22} font-size={17} text-anchor="end">{c.corner}</text>}
+      {why && <path class="bar" d={`M${x0 + 6} ${y0 + c.h - 6}L${x0 + c.w - 6} ${y0 + 6}`} />}
+    </g>
+  );
+}
+
+function WheelView({ c, p }: { c: Wheel; p: Props }) {
+  const [angle, setAngle] = useState(0);
+  const drag = useRef<{ a: number; acc: number } | null>(null);
+  const roll = useRef(0);
+  const turn = (n: number) => {
+    if (!n) return;
+    setAngle((a) => a + n * c.stepDeg);
+    p.act(c.id, { do: "turn", steps: n });
+  };
+  const at = (e: PointerEvent, el: Element) => {
+    const b = el.getBoundingClientRect();
+    return (Math.atan2(e.clientY - (b.top + b.height / 2), e.clientX - (b.left + b.width / 2)) * 180) / Math.PI;
+  };
+  const steps = (acc: number, per: number) => Math.trunc(acc / per);
+  return (
+    <g
+      class="control wheel" role="spinbutton" aria-roledescription="dial" tabindex={0} aria-label={c.label} aria-valuetext={p.say(c) || "turn with the arrow keys"}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag.current = { a: at(e, e.currentTarget), acc: 0 };
+      }}
+      onPointerMove={(e) => {
+        const d = drag.current;
+        if (!d) return;
+        const a = at(e, e.currentTarget);
+        d.acc += ((a - d.a + 540) % 360) - 180;
+        d.a = a;
+        const n = steps(d.acc, c.stepDeg);
+        d.acc -= n * c.stepDeg;
+        turn(n);
+      }}
+      onPointerUp={() => (drag.current = null)}
+      onPointerCancel={() => (drag.current = null)}
+      onWheel={(e) => {
+        if (document.activeElement !== e.currentTarget) return; // else scrolling past would turn it
+        e.preventDefault();
+        roll.current -= e.deltaY;
+        const n = steps(roll.current, c.stepPx);
+        roll.current -= n * c.stepPx;
+        turn(n);
+      }}
+      onKeyDown={(e) => {
+        const n = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 5, PageDown: -5 }[e.key];
+        if (n === undefined) return;
+        e.preventDefault();
+        turn(n);
+      }}
+    >
+      <title>{`${c.label}: drag round, roll the mouse wheel over it once it has focus, or use the arrow keys${c.untested ? " (untested on a unit)" : ""}`}</title>
+      <circle class="ring" cx={c.x} cy={c.y} r={c.r} />
+      <circle class="cap" cx={c.x} cy={c.y} r={c.r - 12} />
+      <g transform={`rotate(${angle} ${c.x} ${c.y})`}>
+        {Array.from({ length: 24 }, (_, i) => (
+          <rect key={i} class="grip" x={c.x - 2} y={c.y - c.r + 16} width={4} height={14} rx={2} transform={`rotate(${i * 15} ${c.x} ${c.y})`} />
+        ))}
+        <circle class="dimple" cx={c.x} cy={c.y - c.r * 0.55} r={c.r * 0.09} />
+      </g>
+    </g>
+  );
+}
+
+function ScreenView({ c, p }: { c: Screen; p: Props }) {
+  const t = p.text?.(c) ?? "";
+  const split = t.includes("\n") ? t.split("\n") : Array.from({ length: c.rows }, (_, i) => t.slice(i * c.cols, (i + 1) * c.cols));
+  const rows = Array.from({ length: c.rows }, (_, i) => (split[i] ?? "").slice(0, c.cols).padEnd(c.cols, " "));
+  const fs = Math.min((c.w * 0.92) / c.cols / 0.6, (c.h * 0.8) / c.rows / 1.3);
+  const y0 = c.y + c.h / 2 - ((c.rows - 1) * fs * 1.3) / 2 + fs * 0.36;
+  return (
+    <g class="screen" role="img" aria-label={`${c.label}: ${t.trim() || "blank"}`}>
+      <title>{[c.label, c.hint].filter(Boolean).join(". ")}</title>
+      <rect class="lcd" x={c.x} y={c.y} width={c.w} height={c.h} rx={8} />
+      {rows.map((r, i) => (
+        <text key={i} class="lcdtext" x={c.x + c.w / 2} y={y0 + i * fs * 1.3} font-size={fs} text-anchor="middle">{r.replace(/ /g, "\u00a0")}</text>
+      ))}
     </g>
   );
 }
