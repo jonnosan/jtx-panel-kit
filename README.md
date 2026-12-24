@@ -1,8 +1,7 @@
 # jtx-panel-kit
 
 Shared parts for browser panels of MIDI devices, and two users of them: a mock-up of a remote panel for the Audota AVE-100
-(`apps/ave100`) and the SR-18 remote panel (`apps/sr18`). Local only so far. The plan is `room/web-panel-kit.md` in jtx-studio;
-what an editor must contain is its skill `web-editor`.
+(`apps/ave100`) and the SR-18 remote panel (`apps/sr18`). A panel names a fixed commit of this repo in its build.
 
 | ID | Folder | What it is |
 |---|---|---|
