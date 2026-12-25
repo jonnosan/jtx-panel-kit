@@ -5,8 +5,8 @@ Shared parts for browser panels of MIDI devices, and two users of them: a mock-u
 
 | ID | Folder | What it is |
 |---|---|---|
-| K1 | `src/core/` | no device and no UI library: `port` (one message in or out, reassembler, `Inbox` with recv and drain, log tap), `midi` (Web MIDI and the choice of ports), `timer` (worker timers, `yieldNow`), `monitor` (ping, peek, poke, call), `memory` (memory proven free), `session` (one request at a time, busy, refused codes, ping after a missed answer), `busy`, `keys` (held keys, latch, data wheel), `guards` (Web Lock, wake lock, beforeunload), `poller`, `simulator`, `log` |
-| K2 | `src/view/` | `Panel.tsx` draws a panel from a data file: knobs, switches, buttons, pads, keys that go down and up, a data wheel, a text screen, lights; `LogView.tsx` the MIDI log tab; `PortPicker.tsx` the choice of ports |
+| K1 | `src/core/` | no device and no UI library: `port` (one message in or out, reassembler, `Inbox` with recv and drain, log tap), `midi` (Web MIDI and the choice of ports), `timer` (worker timers, `yieldNow`), `monitor` (ping, peek, poke, call), `memory` (memory proven free), `session` (one request at a time, busy, refused codes, ping after a missed answer), `busy`, `keys` (held keys, latch, taps, data wheel and endless knobs), `pixels` (a pixel screen's picture), `guards` (Web Lock, wake lock, beforeunload), `poller`, `simulator`, `log` |
+| K2 | `src/view/` | `Panel.tsx` draws a panel from a data file: knobs, switches, buttons, pads, keys that go down and up, a data wheel, endless knobs that click, a text screen, a pixel screen, a touchpad, lights by colour or by brightness; `LogView.tsx` the MIDI log tab; `PortPicker.tsx` the choice of ports |
 | K3 | `apps/ave100/` | `panel.json` (controls, lights, events, positions), `device.ts` (messages), `unit.ts` (demo unit), `sound.ts` (its singer), the pages |
 | K4 | `apps/sr18/` | `panel.json` (48 keys, pads, screen, dial, rules, memory proven free), `device.ts` (monitor ops, the key writer), `meaning.ts` (the log's words), `unit.ts` (demo unit), `model.ts`, the pages |
 
@@ -50,11 +50,21 @@ Nothing here has been tried on a unit. The Web MIDI port is written and tested a
 | G9 | Connect screen, template, Pages build, content policy | partly: per-app builds and the policy (with `worker-src`) are here; the port picker is a kit view; the start screen is still each app's own; no template, no Pages build |
 | G10 | Shared test messages with `jtx-remote` | left: the SR-18's frames are checked by hand against sr18-librarian's, not replayed from `jtx-remote`'s vectors |
 
+| ID | Part added for pages with a pixel screen and endless knobs (25 Dec 2026) | How |
+|---|---|---|
+| N1 | A pixel screen | `Pixels(width, height)`, `put(area, shades)`: whole or in pieces, any size, up to 256 shades. `Panel` kind `pixels` with `palette`, prop `pixels`; only the bands of 8 rows that changed are drawn again. Tested at 128 x 64 and 320 x 240 |
+| N2 | Knobs that turn without end and click | `Panel` kind `encoder` (`inc`, `dec`, `click`): drag, mouse wheel, arrow keys; a click is `press`, held still 0.3 s is `down` until let go, and it turns while down. `rules.wheels[id]`, `keys.turn(n, id)`; `KeySender.step` where a step is one message |
+| N3 | Light brightness | a control's `lamp` (a name) and `lampColor`, prop `lamps(name)` 0 to 1. The app's CSS may style `.glow`. `lights` with colours work as before |
+| N4 | A key's down and up as one job | `rules.tap { afterMs, forMs }`: let go sooner than `afterMs` it is one job, held longer it goes down by itself; another key or knob used meanwhile makes it the held one. Without `tap` keys behave as before |
+| N5 | LICENSE | MIT |
+| N6 | Beside them: a touchpad (`Panel` kind `touch`, actions `slide`, `lift`); a *soft* miss (`x(message, match, ms, true)`: the caller pings itself, the session stays up); strips and texts with their own `fill`; `latchHint` | the app's CSS must give `.encoder` and `.touch` `touch-action: none` |
+
 | ID | Left, or found on the way |
 |---|---|
 | L1 | The SR-18 panel at 390 px wide: the whole panel scales down, so the number keys are about 9 px high. The librarian draws the groups apart and taller there; the kit's `Panel` can't yet |
 | L2 | A late *ping* reply can be taken for the next ping's (the monitor's replies carry no sequence number); after it a request's own match still refuses it |
 | L3 | `pacedSend` (firmware streams) is not in the kit: firmware sending is left out on purpose until a second panel needs it |
+| L5 | `tests/kit.test.ts` "a wheel kept turning can't hold a key back" counts messages against a clock and fails now and then (6 of 20 runs on `c227f35`, before the N parts); run it again |
 | L4 | The HD44780 character font of Wokwi Elements (MIT) is the one to take if a device's screen is that kind (plan PA5) |
 
 | ID | Known traps |

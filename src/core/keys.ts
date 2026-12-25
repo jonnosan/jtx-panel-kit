@@ -7,28 +7,49 @@
  *  - **Refused** codes are never sent, down, up, latched or as a wheel step; the panel draws them out of reach with the reason.
  *  - **Latch.** A latchable key pressed with latch (Shift, or latch mode on) stays down: its up goes when it is pressed again,
  *    on `releaseAll`, and when the page lets go by itself. Other keys are pressed, not held, and the page says so.
+ *  - **Tap** (`rules.tap`). A key let go within `afterMs` goes out as ONE session job, down, `forMs`, up, so no poll and no other
+ *    key can get between: for a unit where a key held a little too long does something else. Its down waits until the key is let
+ *    go, is held longer than `afterMs`, or another key or knob is used (then it is the one held under it).
  *  - **The page lets go by itself** of every held key and drops the wheel's steps: when the stop key is pressed (before it is
  *    sent), when busy begins (the ups still go), when the unit stops answering or the port goes (nothing can be sent then: the
  *    page says the unit may still hold the key), when the tab closes (`releaseAtOnce`), and of a key held down by hand for longer
  *    than `holdMs` (a lost pointer-up).
  *  - **The wheel.** Steps ADD UP into one signed count (a step back cancels one on), at most `most` either way, more are
  *    dropped. One step is sent at a time, the next only when the last was answered, and each step queues behind what was asked
- *    meanwhile, so a wheel kept turning can't hold other keys back. */
+ *    meanwhile, so a wheel kept turning can't hold other keys back. A panel with several endless knobs names them in
+ *    `rules.wheels`; each has its own count. */
 import { NoAnswer, Refused, type Exchange, type Session } from "./session.js";
-import { later } from "./timer.js";
+import { later, sleep } from "./timer.js";
 
 export interface KeySender {
   down(x: Exchange, code: number): Promise<unknown>;
   up(x: Exchange, code: number): Promise<unknown>;
+  /** One step of a wheel, for a unit where a step is one message and not a down and an up. */
+  step?(x: Exchange, code: number): Promise<unknown>;
   /** The tab is closing: send the up now, waiting for nothing. False: nothing could be sent. */
   upAtOnce?(code: number): boolean;
   /** A code's name for the page's notes. */
   name?(code: number): string;
 }
+export interface WheelRule {
+  inc: number;
+  dec: number;
+  /** the most steps that wait, either way */
+  most: number;
+}
+export interface TapRule {
+  /** held longer than this, a key goes down by itself; let go sooner, it is one tap */
+  afterMs: number;
+  /** a tap's time between down and up */
+  forMs: number;
+}
 export interface KeyRules {
   refused: ReadonlyMap<number, string>;
   latchable: ReadonlySet<number>;
-  wheel?: { inc: number; dec: number; most: number };
+  wheel?: WheelRule;
+  /** more endless knobs, by the control's id */
+  wheels?: Readonly<Record<string, WheelRule>>;
+  tap?: TapRule;
   /** pressing this key lets go of everything first and drops the wheel's steps (a STOP key) */
   stop?: number;
   /** a key held down by hand longer than this is let go by the page, ms */
@@ -38,7 +59,9 @@ export interface KeyRules {
 export interface RawKeyRules {
   refused?: Record<string, string>;
   latchable?: number[];
-  wheel?: { inc: number; dec: number; most: number };
+  wheel?: WheelRule;
+  wheels?: Record<string, WheelRule>;
+  tap?: TapRule;
   stop?: number;
   holdMs?: number;
 }
@@ -47,6 +70,8 @@ export function keyRules(raw: RawKeyRules = {}): KeyRules {
     refused: new Map(Object.entries(raw.refused ?? {}).map(([k, v]) => [Number(k), v])),
     latchable: new Set(raw.latchable ?? []),
     ...(raw.wheel ? { wheel: raw.wheel } : {}),
+    ...(raw.wheels ? { wheels: raw.wheels } : {}),
+    ...(raw.tap ? { tap: raw.tap } : {}),
     ...(raw.stop !== undefined ? { stop: raw.stop } : {}),
     ...(raw.holdMs !== undefined ? { holdMs: raw.holdMs } : {}),
   };
@@ -57,12 +82,19 @@ export interface KeysState {
   down: ReadonlySet<number>;
   /** of those, the ones held by a latch */
   latched: ReadonlySet<number>;
+  /** pressed on the page, nothing sent yet: a tap, or the start of a hold (`rules.tap`) */
+  waiting: ReadonlySet<number>;
   /** wheel steps waiting: + inc, - dec */
   pending: number;
+  /** the same for each knob of `rules.wheels` that has any */
+  turning: ReadonlyMap<string, number>;
   latchMode: boolean;
   /** what the page has to say about the keys, or null */
   note: { text: string; bad: boolean } | null;
 }
+
+/** the one wheel of `rules.wheel` */
+const MAIN = "";
 
 export class Keys {
   private isDown = new Set<number>();
@@ -70,8 +102,10 @@ export class Keys {
   /** keys whose next up from the page is not sent */
   private swallow = new Set<number>();
   private timers = new Map<number, () => void>();
-  private pending = 0;
-  private stepping = false;
+  /** pressed, not sent yet, each with its timer */
+  private waiting = new Map<number, () => void>();
+  private pending = new Map<string, number>();
+  private stepping = new Set<string>();
   private latchMode = false;
   private note: KeysState["note"] = null;
   private ears = new Set<() => void>();
@@ -97,7 +131,7 @@ export class Keys {
   }
 
   state(): KeysState {
-    return { down: new Set(this.isDown), latched: new Set(this.latched), pending: this.pending, latchMode: this.latchMode, note: this.note };
+    return { down: new Set(this.isDown), latched: new Set(this.latched), waiting: new Set(this.waiting.keys()), pending: this.pending.get(MAIN) ?? 0, turning: new Map([...this.pending].filter(([id]) => id !== MAIN)), latchMode: this.latchMode, note: this.note };
   }
   subscribe(fn: () => void) {
     this.ears.add(fn);
@@ -130,6 +164,8 @@ export class Keys {
       this.swallow.add(code);
       return this.say(`${this.name(code)} was not sent: ${no}.`, true);
     }
+    if (this.rules.tap) this.swallow.delete(code); // a new press: an old one's up is no longer awaited
+    this.commitWaiting(code);
     if (this.latched.has(code)) {
       // pressed again: lets go of the latch; this press's own up is not sent again
       this.swallow.add(code);
@@ -143,10 +179,23 @@ export class Keys {
       this.dropWheel();
       this.releaseAll(null);
     }
-    if (latch) this.latched.add(code);
-    else if (this.rules.holdMs) this.timers.set(code, later(() => this.timedOut(code), this.rules.holdMs));
+    if (latch) {
+      this.latched.add(code);
+      return this.goDown(code);
+    }
+    const held = this.session.busy.holds("controls");
+    if (this.rules.tap && !held) {
+      if (!this.waiting.has(code)) this.waiting.set(code, later(() => this.commit(code), this.rules.tap.afterMs));
+      return this.changed();
+    }
+    if (this.rules.holdMs) this.timers.set(code, later(() => this.timedOut(code), this.rules.holdMs));
+    this.goDown(code);
+  }
+  private goDown(code: number) {
     this.session
       .run(async (x) => {
+        // with taps the key counts as down before it is sent: if the answer is missed, it may be, and its up is owed
+        if (this.rules.tap) return void (await this.sureDown(x, code));
         await this.send.down(x, code);
         this.isDown.add(code);
         this.changed();
@@ -157,31 +206,35 @@ export class Keys {
   up(code: number) {
     this.clearTimer(code);
     if (this.swallow.delete(code)) return;
+    if (this.stopWaiting(code)) return this.tapNow(code);
     if (this.latched.has(code)) return; // held by its latch
     this.queueUp(code);
   }
-  /** A click: down, then up. */
+  /** A click: down, then up; with `rules.tap` as one job. */
   press(code: number) {
     this.down(code);
     this.up(code);
   }
-  /** The wheel turned `n` steps: + towards inc, - towards dec. */
-  turn(n: number) {
-    const w = this.rules.wheel;
+  /** The wheel turned `n` steps: + towards inc, - towards dec. `id`: which knob of `rules.wheels`. */
+  turn(n: number, id = MAIN) {
+    const w = this.wheel(id);
     if (!n || !w) return;
     const no = this.refused(w.inc) ?? this.refused(w.dec) ?? this.session.busy.holds("controls");
     if (no) return this.say(`The wheel was not sent: ${no}.`, true);
     const phase = this.session.status.phase;
     if (phase === "unplugged" || phase === "closed") return;
-    const want = this.pending + n;
-    this.pending = Math.max(-w.most, Math.min(w.most, want));
-    if (want !== this.pending) this.say(`The wheel is ahead of the unit: at most ${w.most} steps wait, the rest were dropped.`);
-    this.step();
+    this.commitWaiting(); // a key pressed just before is held under it
+    const want = (this.pending.get(id) ?? 0) + n;
+    const kept = Math.max(-w.most, Math.min(w.most, want));
+    this.setPending(id, kept);
+    if (want !== kept) this.say(`The wheel is ahead of the unit: at most ${w.most} steps wait, the rest were dropped.`);
+    this.step(id);
     this.changed();
   }
   /** Every held key's up, the wheel's waiting steps dropped. */
   releaseAll(why: string | null = null) {
     this.dropWheel();
+    this.dropWaiting();
     const all = new Set([...this.isDown, ...this.latched]);
     this.latched.clear();
     for (const c of all) {
@@ -198,15 +251,66 @@ export class Keys {
     for (const c of new Set([...this.isDown, ...this.latched])) ok = (this.send.upAtOnce?.(c) ?? false) && ok;
     this.isDown.clear();
     this.latched.clear();
-    this.pending = 0;
+    this.dropWaiting();
+    this.pending.clear();
     return ok;
   }
   dispose() {
     for (const off of this.offs.splice(0)) off();
     for (const c of [...this.timers.keys()]) this.clearTimer(c);
+    this.dropWaiting();
   }
 
   // ---- inside ----
+  /** Down and up as one job: nothing else goes out between them. */
+  private tapNow(code: number) {
+    this.changed();
+    this.session
+      .run(async (x) => {
+        await this.sureDown(x, code);
+        const ms = this.rules.tap?.forMs ?? 0;
+        if (ms) await sleep(ms);
+        if (!this.isDown.delete(code)) return; // let go meanwhile (`lost`)
+        this.changed();
+        await this.send.up(x, code);
+      }, { control: true, code })
+      .catch((e) => this.failed(code, e));
+  }
+  private async sureDown(x: Exchange, code: number) {
+    this.isDown.add(code);
+    this.changed();
+    try {
+      await this.send.down(x, code);
+    } catch (e) {
+      if (!(e instanceof NoAnswer)) (this.isDown.delete(code), this.changed()); // it never went
+      throw e;
+    }
+  }
+  /** A waiting key turned out to be held. */
+  private commit(code: number) {
+    if (!this.stopWaiting(code)) return;
+    if (this.rules.holdMs) this.timers.set(code, later(() => this.timedOut(code), this.rules.holdMs));
+    this.goDown(code);
+  }
+  private commitWaiting(but?: number) {
+    for (const c of [...this.waiting.keys()]) if (c !== but) this.commit(c);
+  }
+  private stopWaiting(code: number) {
+    const cancel = this.waiting.get(code);
+    cancel?.();
+    return this.waiting.delete(code);
+  }
+  /** Not sent at all; the up that still comes from the page isn't either. */
+  private dropWaiting() {
+    for (const c of [...this.waiting.keys()]) (this.stopWaiting(c), this.swallow.add(c));
+  }
+  private wheel(id: string) {
+    return id === MAIN ? this.rules.wheel : this.rules.wheels?.[id];
+  }
+  private setPending(id: string, n: number) {
+    if (n) this.pending.set(id, n);
+    else this.pending.delete(id);
+  }
   private queueUp(code: number, anyway = false) {
     this.session
       .run(async (x) => {
@@ -217,32 +321,35 @@ export class Keys {
       }, { code })
       .catch((e) => this.failed(code, e));
   }
-  private step() {
-    const w = this.rules.wheel;
-    if (this.stepping || !this.pending || !w) return;
-    this.stepping = true;
-    const code = this.pending > 0 ? w.inc : w.dec;
+  private step(id: string) {
+    const w = this.wheel(id);
+    const waits = this.pending.get(id) ?? 0;
+    if (this.stepping.has(id) || !waits || !w) return;
+    this.stepping.add(id);
+    const code = waits > 0 ? w.inc : w.dec;
     this.session
       .run(async (x) => {
-        const s = Math.sign(this.pending);
+        const n = this.pending.get(id) ?? 0;
+        const s = Math.sign(n);
         if (!s) return;
         const c = s > 0 ? w.inc : w.dec;
-        this.pending -= s;
+        this.setPending(id, n - s);
         this.changed();
+        if (this.send.step) return void (await this.send.step(x, c));
         await this.send.down(x, c);
         await this.send.up(x, c);
       }, { control: true, code })
       .then(
-        () => ((this.stepping = false), this.step()),
+        () => (this.stepping.delete(id), this.step(id)),
         (e) => {
-          this.stepping = false;
+          this.stepping.delete(id);
           this.dropWheel();
           this.failed(code, e);
         },
       );
   }
   private dropWheel() {
-    this.pending = 0;
+    this.pending.clear();
   }
   private timedOut(code: number) {
     this.timers.delete(code);
@@ -269,6 +376,7 @@ export class Keys {
     this.latched.clear();
     this.swallow.clear();
     for (const c of [...this.timers.keys()]) this.clearTimer(c);
+    this.dropWaiting();
     this.dropWheel();
     if (!held.length) return this.changed();
     const names = held.map((c) => this.name(c)).join(", ");

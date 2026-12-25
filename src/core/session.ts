@@ -24,8 +24,10 @@ export class Refused extends Error {
   }
 }
 
-/** Send one message and wait for the reply that `match` accepts; others are ignored. `ms`: this one's time-out. */
-export type Exchange = <T>(message: Uint8Array, match: (m: Uint8Array) => T | undefined, ms?: number) => Promise<T>;
+/** Send one message and wait for the reply that `match` accepts; others are ignored. `ms`: this one's time-out. `soft`: a miss
+ *  only rejects, the session doesn't go silent. For a caller that clears the line itself before anything else goes out: it must
+ *  follow a soft miss with a ping of its own, not soft (a lost reply among many reads is then no broken connection). */
+export type Exchange = <T>(message: Uint8Array, match: (m: Uint8Array) => T | undefined, ms?: number, soft?: boolean) => Promise<T>;
 export type Phase = "checking" | "ready" | "silent" | "unplugged" | "closed";
 export interface Status {
   phase: Phase;
@@ -128,7 +130,7 @@ export class Session {
       if (!job) break;
       try {
         if (this.doubtful) await this.recover();
-        job.done(await job.fn((m, match, ms) => this.exchange(m, match, ms)));
+        job.done(await job.fn((m, match, ms, soft) => this.exchange(m, match, ms, soft)));
       } catch (e) {
         job.fail(e);
       }
@@ -140,7 +142,7 @@ export class Session {
     this.doubtful = false;
     this.set({ phase: "ready" });
   }
-  private exchange<T>(message: Uint8Array, match: (m: Uint8Array) => T | undefined, ms = this.timeoutMs): Promise<T> {
+  private exchange<T>(message: Uint8Array, match: (m: Uint8Array) => T | undefined, ms = this.timeoutMs, soft = false): Promise<T> {
     const phase = this.status.phase;
     if (phase === "closed" || phase === "unplugged") return Promise.reject(new NoAnswer());
     return new Promise((ok, no) => {
@@ -149,7 +151,7 @@ export class Session {
       const cancel = later(() => {
         end();
         this.doubtful = true;
-        if (this.status.phase !== "closed" && this.status.phase !== "unplugged") this.set({ phase: "silent" });
+        if (!soft && this.status.phase !== "closed" && this.status.phase !== "unplugged") this.set({ phase: "silent" });
         no(new NoAnswer());
       }, ms);
       const stop = this.port.listen((m) => {

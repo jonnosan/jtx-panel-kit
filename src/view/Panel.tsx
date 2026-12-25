@@ -1,8 +1,9 @@
 /** Draws a front panel from its data and turns hands into actions. It knows no MIDI: values and lights in, actions out.
  *  For screen readers "lit" and "pressed" are kept apart: a light is said in the label; `aria-pressed` is used only for a key
  *  that can be held (latched), never for a momentary key or pad. Codes the data file refuses are drawn out of reach, with why. */
-import { useRef, useState } from "preact/hooks";
-import type { Action, Button, Control, Fixed, Key, Knob, Pad, PanelData, Screen, Switch, Wheel } from "./types.js";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { BAND, pathOf, type Pixels } from "../core/pixels.js";
+import type { Action, Button, Control, Encoder, Fixed, Key, Knob, Light, Pad, PanelData, PixelScreen, Screen, Switch, Touch, Wheel } from "./types.js";
 
 interface Props {
   data: PanelData;
@@ -15,8 +16,16 @@ interface Props {
   act: (id: string, a: Action) => void;
   /** a key's state: "down" while its down has gone out, "latched" while held by its latch */
   held?: (c: Key) => "down" | "latched" | null;
+  /** the same for an endless knob's press */
+  pressed?: (c: Encoder) => "down" | "latched" | null;
   /** a text screen's text: rows split at "\n", or cut every `cols` characters */
   text?: (c: Screen) => string;
+  /** a pixel screen's picture; it draws itself again when the picture changes */
+  pixels?: (c: PixelScreen) => Pixels | null;
+  /** the brightness, 0 to 1, of a light named by a control's `lamp` */
+  lamps?: (name: string) => number;
+  /** how a latchable key is held, for its tooltip; "" for none */
+  latchHint?: string;
 }
 /** LED values are linear and look dim on a screen: keep the hue, lift the level. */
 function lit(l: Uint8Array, n: number | undefined) {
@@ -27,6 +36,15 @@ function lit(l: Uint8Array, n: number | undefined) {
   const lift = c.map((v) => Math.round(255 * (0.16 + 0.84 * (v / top)))); // a little white, or pure blue is lost on dark
   return { color: `rgb(${lift.join(",")})`, level: 0.2 + 0.8 * (top / 255) ** 0.6 };
 }
+/** A control's light: by name with a brightness, or a colour from the unit's light list. Low brightnesses are lifted, as the eye
+ *  sees a lamp switched on for a tenth of the time as much more than a tenth as bright. */
+export function lightOf(c: Light, p: Pick<Props, "lights" | "lamps">) {
+  if (c.lamp === undefined) return lit(p.lights, c.lights?.[0]);
+  const b = Math.max(0, Math.min(1, p.lamps?.(c.lamp) ?? 0));
+  return b > 0 ? { color: c.lampColor ?? "#ffe88a", level: 0.12 + 0.88 * b ** 0.5 } : null;
+}
+/** What a screen reader says of it. */
+const litWord = (c: Light, l: { level: number } | null) => (l ? (c.lamp !== undefined && l.level < 0.8 ? ", dimly lit" : ", lit") : "");
 const enter = (e: KeyboardEvent) => e.key === "Enter" || e.key === " ";
 
 export function Panel(p: Props) {
@@ -39,6 +57,9 @@ export function Panel(p: Props) {
     : c.kind === "key" ? <KeyView key={c.id} c={c} p={p} />
     : c.kind === "wheel" ? <WheelView key={c.id} c={c} p={p} />
     : c.kind === "screen" ? <ScreenView key={c.id} c={c} p={p} />
+    : c.kind === "encoder" ? <EncoderView key={c.id} c={c} p={p} />
+    : c.kind === "pixels" ? <PixelView key={c.id} c={c} p={p} />
+    : c.kind === "touch" ? <TouchView key={c.id} c={c} p={p} />
     : <FixedView key={c.id} c={c} p={p} />;
   return (
     <svg class={`panel ${p.linked ? "" : "unlinked"}`} viewBox={`${x} ${y} ${w} ${h}`} role="group" aria-label={`${p.data.device} front panel`}>
@@ -47,10 +68,10 @@ export function Panel(p: Props) {
           ? <circle key={`${s.x},${s.y}`} class="shape lamp" cx={s.x + s.w / 2} cy={s.y + s.h / 2} r={s.w / 2} />
           : s.look === "band"
           ? <path key="band" class="shape band" d={`M${s.x} ${s.y + s.h}V${s.y + s.r}a${s.r} ${s.r} 0 0 1 ${s.r} ${-s.r}h${s.w - 2 * s.r}a${s.r} ${s.r} 0 0 1 ${s.r} ${s.r}V${s.y + s.h}Z`} />
-          : <rect key={`${s.x},${s.y}`} class={`shape ${s.look}`} x={s.x} y={s.y} width={s.w} height={s.h} rx={s.r} />,
+          : <rect key={`${s.x},${s.y}`} class={`shape ${s.look}`} x={s.x} y={s.y} width={s.w} height={s.h} rx={s.r} {...(s.fill ? { fill: s.fill } : {})} />,
       )}
       {p.data.texts.map((t) => (
-        <text key={t.text + t.x} class={`t ${t.on === "dark" ? "ondark" : ""}`} x={t.x} y={t.y} font-size={t.size ?? 18} text-anchor={t.anchor ?? "middle"}>{t.text}</text>
+        <text key={t.text + t.x} class={`t ${t.on === "dark" ? "ondark" : ""}${t.fill ? " own" : ""}`} x={t.x} y={t.y} font-size={t.size ?? 18} text-anchor={t.anchor ?? "middle"} {...(t.fill ? { fill: t.fill } : {})}>{t.text}</text>
       ))}
       {p.data.controls.map(one)}
     </svg>
@@ -61,7 +82,7 @@ function KnobView({ c, p }: { c: Knob; p: Props }) {
   const v = p.value(c);
   const drag = useRef<{ y: number; x: number; v: number } | null>(null);
   const set = (n: number) => p.act(c.id, { do: "set", value: Math.max(0, Math.min(p.max, n)) });
-  const l = lit(p.lights, c.lights?.[0]);
+  const l = lightOf(c, p);
   const turn = -138 + (276 * v) / p.max;
   return (
     <g
@@ -142,7 +163,7 @@ function SwitchView({ c, p }: { c: Switch; p: Props }) {
 }
 
 function ButtonView({ c, p }: { c: Button; p: Props }) {
-  const l = lit(p.lights, c.lights?.[0]);
+  const l = lightOf(c, p);
   const hold = useRef<{ timer: ReturnType<typeof setTimeout> | null; fired: boolean; last: number }>({ timer: null, fired: false, last: -1e9 });
   const press = () => {
     const now = performance.now();
@@ -206,7 +227,7 @@ function ButtonView({ c, p }: { c: Button; p: Props }) {
 }
 
 function PadView({ c, p }: { c: Pad; p: Props }) {
-  const l = lit(p.lights, c.lights?.[0]);
+  const l = lightOf(c, p);
   const down = useRef(false);
   const press = (on: boolean) => {
     if (down.current === on) return;
@@ -238,7 +259,7 @@ function PadView({ c, p }: { c: Pad; p: Props }) {
 }
 
 function FixedView({ c, p }: { c: Fixed; p: Props }) {
-  const l = lit(p.lights, c.lights?.[0]);
+  const l = lightOf(c, p);
   return (
     <g class="fixed" role="img" aria-label={`${c.label}: ${c.why}`}>
       <title>{c.why}</title>
@@ -256,7 +277,7 @@ function FixedView({ c, p }: { c: Fixed; p: Props }) {
 export const refusedOf = (data: PanelData, code: number) => data.rules?.refused?.[String(code)];
 
 function KeyView({ c, p }: { c: Key; p: Props }) {
-  const l = lit(p.lights, c.lights?.[0]);
+  const l = lightOf(c, p);
   const why = refusedOf(p.data, c.code);
   const latchable = p.data.rules?.latchable?.includes(c.code) ?? false;
   const state = p.held?.(c) ?? null;
@@ -267,7 +288,7 @@ function KeyView({ c, p }: { c: Key; p: Props }) {
     p.act(c.id, on ? { do: "down", latch: shift } : { do: "up" });
   };
   const name = c.name ?? c.label.replace("/\n", "/").replace("\n", " ");
-  const said = `${name}${c.look === "pad" ? " pad" : ""}${why ? ` (not sent: ${why})` : ""}${l ? ", lit" : ""}${c.untested ? ", untested on a unit" : ""}`;
+  const said = `${name}${c.look === "pad" ? " pad" : ""}${why ? ` (not sent: ${why})` : ""}${litWord(c, l)}${c.untested ? ", untested on a unit" : ""}`;
   const lines = c.label.split("\n");
   const most = Math.max(...lines.map((t) => t.length), 1);
   const pad = c.look === "pad";
@@ -291,16 +312,17 @@ function KeyView({ c, p }: { c: Key; p: Props }) {
       }}
       onKeyUp={(e) => enter(e) && set(false)}
     >
-      <title>{[said, c.hint, latchable && !why ? "Shift+click holds it down" : ""].filter(Boolean).join(". ")}</title>
+      <title>{[said, c.hint, latchable && !why ? (p.latchHint ?? "Shift+click holds it down") : ""].filter(Boolean).join(". ")}</title>
       {l && <rect x={x0 - 6} y={y0 - 6} width={c.w + 12} height={c.h + 12} rx={pad ? 14 : 10} fill={l.color} opacity={0.3 * l.level} />}
       <rect class="cap" x={x0} y={y0} width={c.w} height={c.h} rx={pad ? 10 : 6} />
+      {l && c.lamp !== undefined && <rect class="glow" x={x0} y={y0} width={c.w} height={c.h} rx={pad ? 10 : 6} fill={l.color} opacity={l.level} />}
       {state === "latched" && <rect class="latch" x={x0 + 3} y={y0 + 3} width={c.w - 6} height={c.h - 6} rx={pad ? 8 : 4} />}
       {c.arrow && <path class="arrow" d={c.arrow === "up" ? `M${c.x - fs * 0.4} ${top - fs * 1.05}h${fs * 0.8}l${-fs * 0.4} ${-fs * 0.6}Z` : `M${c.x - fs * 0.4} ${top - fs * 1.65}h${fs * 0.8}l${-fs * 0.4} ${fs * 0.6}Z`} />}
       {lines.map((t, i) => (
         <text key={i} class="t keytext" x={c.x} y={top + i * fs * 1.08} font-size={fs} text-anchor="middle">{t}</text>
       ))}
       {c.sub && <text class="t keysub" x={c.x} y={top + (lines.length - 1) * fs * 1.08 + fs * 0.95} font-size={fs * 0.62} text-anchor="middle">{c.sub}</text>}
-      {c.corner && <text class="t keycorner" x={x0 + c.w - 9} y={y0 + 22} font-size={17} text-anchor="end">{c.corner}</text>}
+      {c.corner && <text class="t keycorner" x={c.cornerLeft ? x0 + 6 : x0 + c.w - 9} y={y0 + (c.cornerSize ?? 17) + 5} font-size={c.cornerSize ?? 17} text-anchor={c.cornerLeft ? "start" : "end"}>{c.corner}</text>}
       {why && <path class="bar" d={`M${x0 + 6} ${y0 + c.h - 6}L${x0 + c.w - 6} ${y0 + 6}`} />}
     </g>
   );
@@ -363,6 +385,169 @@ function WheelView({ c, p }: { c: Wheel; p: Props }) {
         ))}
         <circle class="dimple" cx={c.x} cy={c.y - c.r * 0.55} r={c.r * 0.09} />
       </g>
+    </g>
+  );
+}
+
+/** how long an endless knob is held still before it counts as held and not clicked, ms */
+const KNOB_HOLD_MS = 300;
+
+/** Turned by dragging up or right, the mouse wheel (once focused) or the arrow keys; pressed by a click, Enter or Space. A drag
+ *  is never a click; held still first, it is pressed, and dragging then turns it while pressed. */
+function EncoderView({ c, p }: { c: Encoder; p: Props }) {
+  const [angle, setAngle] = useState(0);
+  const drag = useRef<{ x: number; y: number; acc: number; moved: boolean; timer: ReturnType<typeof setTimeout> | null } | null>(null);
+  const down = useRef(false);
+  const roll = useRef(0);
+  const clicks = c.click !== undefined;
+  const l = lightOf(c, p);
+  const press = (on: boolean) => {
+    if (!clicks || down.current === on) return;
+    down.current = on;
+    p.act(c.id, { do: on ? "down" : "up" });
+  };
+  const turn = (n: number) => {
+    if (!n) return;
+    setAngle((a) => a + n * c.stepDeg);
+    p.act(c.id, { do: "turn", steps: n });
+  };
+  const still = () => {
+    const d = drag.current;
+    if (d?.timer) (clearTimeout(d.timer), (d.timer = null));
+  };
+  const end = (click: boolean) => {
+    const d = drag.current;
+    still();
+    drag.current = null;
+    if (down.current) press(false);
+    else if (click && d && !d.moved && clicks) p.act(c.id, { do: "press" });
+  };
+  const name = c.name ?? c.label;
+  const state = p.pressed?.(c) ?? null;
+  return (
+    <g
+      class={`control encoder ${state ?? ""}`} role="spinbutton" aria-roledescription="endless knob" tabindex={0} aria-label={`${name}${c.untested ? ", untested on a unit" : ""}`}
+      aria-valuetext={p.say(c) || `turn with the arrow keys${clicks ? ", press with Enter" : ""}`} data-code={c.click}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag.current = { x: e.clientX, y: e.clientY, acc: 0, moved: false, timer: clicks ? setTimeout(() => (still(), press(true)), KNOB_HOLD_MS) : null };
+      }}
+      onPointerMove={(e) => {
+        const d = drag.current;
+        if (!d) return;
+        d.acc += e.clientX - d.x - (e.clientY - d.y);
+        d.x = e.clientX;
+        d.y = e.clientY;
+        if (!d.moved && Math.abs(d.acc) < 4) return;
+        d.moved = true;
+        still();
+        const n = Math.trunc(d.acc / c.stepPx);
+        d.acc -= n * c.stepPx;
+        turn(n);
+      }}
+      onPointerUp={() => end(true)} onPointerCancel={() => end(false)} onBlur={() => end(false)}
+      onWheel={(e) => {
+        if (document.activeElement !== e.currentTarget) return; // else scrolling past would turn it
+        e.preventDefault();
+        roll.current -= e.deltaY;
+        const n = Math.trunc(roll.current / (4 * c.stepPx));
+        roll.current -= n * 4 * c.stepPx;
+        turn(n);
+      }}
+      onKeyDown={(e) => {
+        if (enter(e)) {
+          e.preventDefault();
+          if (!e.repeat) press(true);
+          return;
+        }
+        const n = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 5, PageDown: -5 }[e.key];
+        if (n === undefined) return;
+        e.preventDefault();
+        turn(n);
+      }}
+      onKeyUp={(e) => enter(e) && press(false)}
+    >
+      <title>{`${name}: drag it up or right, roll the mouse wheel once it has focus, or use the arrow keys${clicks ? "; click presses it" : ""}${c.untested ? " (untested on a unit)" : ""}`}</title>
+      {l && <circle cx={c.x} cy={c.y} r={c.r + 4} fill="none" stroke={l.color} stroke-width={8} opacity={l.level} />}
+      <circle class="ring" cx={c.x} cy={c.y} r={c.r} />
+      <circle class="cap" cx={c.x} cy={c.y} r={c.r * 0.78} />
+      <rect class="pointer" x={c.x - c.r * 0.045} y={c.y - c.r * 0.7} width={c.r * 0.09} height={c.r * 0.34} transform={`rotate(${angle} ${c.x} ${c.y})`} />
+      {c.label && <text class="t" x={c.x} y={c.y + c.r + 20} font-size={12} text-anchor="middle">{c.label}</text>}
+    </g>
+  );
+}
+
+/** Only the bands of rows that changed get a new path; everything is sharp at any size. */
+function PixelView({ c, p }: { c: PixelScreen; p: Props }) {
+  const px = p.pixels?.(c) ?? null;
+  const [, again] = useState(0);
+  useEffect(() => px?.subscribe(() => again((n) => n + 1)), [px]);
+  const drawn = useRef<{ px: Pixels | null; bands: { stamp: number; paths: [number, string][] }[] }>({ px: null, bands: [] });
+  if (drawn.current.px !== px) drawn.current = { px, bands: [] };
+  const bands = px ? Array.from({ length: px.bands }, (_, b) => {
+    const old = drawn.current.bands[b];
+    if (old && old.stamp === px.stamp(b)) return old;
+    return (drawn.current.bands[b] = { stamp: px.stamp(b), paths: [...px.runs(b)].map(([v, r]): [number, string] => [v, pathOf(r)]) });
+  }) : [];
+  return (
+    <g class="screen pixels" role="img" aria-label={`${c.label}: ${p.say(c) || (px ? "a picture" : "not read yet")}`}>
+      <title>{[c.label, c.hint].filter(Boolean).join(". ")}</title>
+      <rect class="glass" x={c.x} y={c.y} width={c.w} height={c.h} rx={4} fill={c.palette[0]} />
+      <g transform={`translate(${c.x} ${c.y}) scale(${c.w / c.width} ${c.h / c.height})`} shape-rendering="crispEdges">
+        {bands.map((b, i) => (
+          <g key={i} data-rows={`${i * BAND}`}>
+            {b.paths.map(([v, d]) => <path key={v} d={d} fill={c.palette[v] ?? c.palette[c.palette.length - 1]} />)}
+          </g>
+        ))}
+      </g>
+    </g>
+  );
+}
+
+function TouchView({ c, p }: { c: Touch; p: Props }) {
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const on = useRef(false);
+  const slide = (e: PointerEvent, el: Element) => {
+    const b = (el.querySelector(".cap") as SVGGraphicsElement).getBoundingClientRect();
+    const f = (v: number) => Math.round(Math.max(0, Math.min(1, v)) * c.max);
+    go(f((e.clientX - b.left) / b.width), f(1 - (e.clientY - b.top) / b.height));
+  };
+  const go = (x: number, y: number) => {
+    if (at && at.x === x && at.y === y && on.current) return;
+    on.current = true;
+    setAt({ x, y });
+    p.act(c.id, { do: "slide", x, y });
+  };
+  const lift = () => {
+    if (!on.current) return;
+    on.current = false;
+    p.act(c.id, { do: "lift" });
+  };
+  const said = at ? `X ${at.x}, Y ${at.y}` : (c.hint ?? "");
+  return (
+    <g
+      class="control touch" role="application" aria-roledescription="touchpad" tabindex={0} aria-label={`${c.label}: ${said}${c.untested ? ", untested on a unit" : ""}`}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        slide(e, e.currentTarget);
+      }}
+      onPointerMove={(e) => on.current && slide(e, e.currentTarget)}
+      onPointerUp={lift} onPointerCancel={lift} onBlur={lift}
+      onKeyDown={(e) => {
+        const d = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+        if (!d) return;
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1, mid = Math.round(c.max / 2), near = (v: number) => Math.max(0, Math.min(c.max, v));
+        go(near((at?.x ?? mid) + (d[0] ?? 0) * step), near((at?.y ?? mid) + (d[1] ?? 0) * step));
+      }}
+      onKeyUp={(e) => e.key.startsWith("Arrow") && lift()}
+    >
+      <title>{`${c.label}: slide a finger or the mouse, or use the arrow keys${c.untested ? " (untested on a unit)" : ""}`}</title>
+      <rect class="cap" x={c.x} y={c.y} width={c.w} height={c.h} rx={8} />
+      {at && <circle class="spot" cx={c.x + (at.x / c.max) * c.w} cy={c.y + (1 - at.y / c.max) * c.h} r={10} />}
+      <text class="t small" x={c.x + c.w / 2} y={c.y + c.h - 14} font-size={13} text-anchor="middle">{said || c.label}</text>
     </g>
   );
 }
