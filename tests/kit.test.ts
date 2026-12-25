@@ -539,6 +539,28 @@ describe("G4 held keys", () => {
     expect(u.calls().at(-1)).toBe(DOWN + MUTE);
     expect([...k.state().down]).toEqual([MUTE]);
   });
+  it("latched while the unit misses one answer: the key isn't left down", async () => {
+    for (const [name, r] of [["", rules], ["with taps", keyRules({ latchable: [MUTE], tap: { afterMs: 20, forMs: 1 } })]] as const) {
+      const u = new Unit(), s = new Session(u, ping, 30), k = new Keys(s, sender, r);
+      u.silent = true;
+      const poll = s.run((x) => x(call(1), result)).catch(() => undefined);
+      await wait(5);
+      k.down(MUTE, { latch: true }); // waits behind the poll whose answer never comes
+      u.silent = false; // one answer is missed; the ping after it is answered
+      await poll;
+      await s.run((x) => x(call(2), result)).catch(() => undefined);
+      await settle(s);
+      await wait(60);
+      const ours = u.calls().filter((c) => c === DOWN + MUTE || c === UP + MUTE);
+      expect(ours.at(-1) ?? UP + MUTE, `${name} ${ours}`).toBe(UP + MUTE);
+      const { down, latched } = k.state();
+      expect([down.size, latched.size], name).toEqual([0, 0]);
+      // and it can be latched again
+      k.down(MUTE, { latch: true });
+      await settle(s);
+      expect([u.calls().at(-1), [...k.state().latched]], name).toEqual([DOWN + MUTE, [MUTE]]);
+    }
+  });
   it("a key held down by hand too long is let go", async () => {
     const u = new Unit();
     const s = new Session(u, ping, 100);

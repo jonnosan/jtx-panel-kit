@@ -118,6 +118,8 @@ export class Keys {
   private owed = new Set<number>();
   /** of those, the ones with a job in the queue or running */
   private going = new Set<number>();
+  /** how often `lost` has let go of everything */
+  private losses = 0;
   private offs: (() => void)[] = [];
 
   constructor(private readonly session: Session, private readonly send: KeySender, readonly rules: KeyRules) {
@@ -197,9 +199,12 @@ export class Keys {
   }
   private goDown(code: number) {
     const turned = this.turnedSoFar();
+    const latch = this.latched.has(code), losses = this.losses;
     this.session
       .run(async (x) => {
         await this.stepsFirst(x, turned);
+        // the unit fell silent while this waited, and `lost` let go of the latch: nobody would send this down's up
+        if (latch && losses !== this.losses && !this.latched.has(code)) return;
         // with taps the key counts as down before it is sent: if the answer is missed, it may be, and its up is owed
         if (this.rules.tap) return void (await this.sureDown(x, code));
         await this.send.down(x, code);
@@ -429,6 +434,7 @@ export class Keys {
   /** The unit stopped answering, or the port went. Silent: the ups are queued and go as soon as it answers again (after the
    *  session's ping). Unplugged or closed: nothing can be sent, so the page forgets them and says the unit may still hold them. */
   private lost(phase: string) {
+    this.losses++;
     const held = [...new Set([...this.isDown, ...this.latched, ...this.owed])];
     this.owed.clear();
     this.isDown.clear();
