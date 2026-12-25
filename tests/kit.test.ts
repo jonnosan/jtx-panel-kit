@@ -481,6 +481,64 @@ describe("G4 held keys", () => {
     slow.releaseAtOnce();
     expect(v.calls().length).toBe(n);
   });
+  it("silent again before an owed up has gone out: it stays owed, until one is answered or its sender says that it went", async () => {
+    // a sender that clears the line with two questions first; the unit falls silent after each of the first few messages it answers again
+    for (let good = 0; good < 8; good++) {
+      const u = new Unit(), s = new Session(u, ping, 30);
+      const two = async (x: Exchange, c: number) => (await x(call(3), result), await x(call(4), result), sender.up(x, c));
+      const k = new Keys(s, { ...sender, up: two }, rules);
+      k.down(MUTE, { latch: true });
+      await settle(s);
+      u.silent = true;
+      const poll = () => s.run((x) => x(call(1), result)).catch(() => undefined);
+      await poll();
+      let left = good;
+      const send = u.send.bind(u);
+      u.send = (m) => ((u.silent = left-- <= 0), send(m));
+      await poll();
+      await wait(60);
+      await poll();
+      const out = u.calls().includes(UP + MUTE);
+      if (!out) expect(k.state().note?.text, `after ${good}`).toMatch(/as soon as it answers/);
+      left = Infinity;
+      await poll();
+      await settle(s);
+      expect(u.calls().at(-1) === UP + MUTE || out, `after ${good}`).toBe(true);
+      const n = u.calls().length;
+      await poll();
+      await settle(s);
+      expect(u.calls().slice(n), `after ${good}`).toEqual([1]); // answered: owed no more
+    }
+  });
+  it("silent for good: the port going, or the page let go, then names the key too", async () => {
+    const { u, s, k } = rig({ timeoutMs: 30 });
+    k.down(MUTE, { latch: true });
+    await settle(s);
+    u.silent = true;
+    k.releaseAll();
+    await wait(60);
+    expect(k.state().note?.text).toMatch(/key 48 held.*as soon as it answers/);
+    s.unplugged();
+    expect(k.state().note?.text).toMatch(/key 48 held.*press it on the unit/);
+    s.recheck();
+    u.silent = false;
+    const n = u.calls().length;
+    await s.run((x) => x(call(2), result));
+    await settle(s);
+    expect(u.calls().slice(n)).toEqual([2]);
+  });
+  it("pressed again while its up is owed: the old up doesn't let go of the new press", async () => {
+    const { u, s, k } = rig({ timeoutMs: 30 });
+    k.down(MUTE, { latch: true });
+    await settle(s);
+    u.silent = true;
+    await s.run((x) => x(call(1), result)).catch(() => undefined);
+    u.silent = false;
+    k.down(MUTE, { latch: true });
+    await settle(s);
+    expect(u.calls().at(-1)).toBe(DOWN + MUTE);
+    expect([...k.state().down]).toEqual([MUTE]);
+  });
   it("a key held down by hand too long is let go", async () => {
     const u = new Unit();
     const s = new Session(u, ping, 100);

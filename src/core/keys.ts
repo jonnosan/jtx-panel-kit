@@ -4,6 +4,8 @@
  *
  *  - **Down and up.** A key's down is sent when it goes down on the page and its up when it comes up. An up is sent only for a
  *    key whose down went out. Every send names its code, so the session refuses refused codes too.
+ *  - **An up is owed** from when it is asked for until it was answered, or its sender said something else than "no answer". While it is owed it
+ *    goes out again each time the unit answers again, however often it falls silent in between, unless the key was pressed anew.
  *  - **Refused** codes are never sent, down, up, latched or as a wheel step; the panel draws them out of reach with the reason.
  *  - **Latch.** A latchable key pressed with latch (Shift, or latch mode on) stays down: its up goes when it is pressed again,
  *    on `releaseAll`, and when the page lets go by itself. Other keys are pressed, not held, and the page says so.
@@ -24,6 +26,8 @@ import { later, sleep } from "./timer.js";
 
 export interface KeySender {
   down(x: Exchange, code: number): Promise<unknown>;
+  /** `NoAnswer` from it: the key may still be down, and the up is sent again when the unit answers. A sender that never sends an up twice
+   *  throws another error, with what the page is to say, once it has sent it; until then `NoAnswer` is right for it too. */
   up(x: Exchange, code: number): Promise<unknown>;
   /** One step of a wheel, for a unit where a step is one message and not a down and an up. */
   step?(x: Exchange, code: number): Promise<unknown>;
@@ -110,9 +114,9 @@ export class Keys {
   private latchMode = false;
   private note: KeysState["note"] = null;
   private ears = new Set<() => void>();
-  /** ups owed to a unit that stopped answering: sent when it answers again */
+  /** ups not answered yet: the code has left the sets above, the key may still be down */
   private owed = new Set<number>();
-  /** ups on their way: queued or handed to the sender, not answered yet. The code has left the sets above, the key may still be down */
+  /** of those, the ones with a job in the queue or running */
   private going = new Set<number>();
   private offs: (() => void)[] = [];
 
@@ -122,10 +126,7 @@ export class Keys {
     this.offs.push(
       session.subscribe((s) => {
         if (s.phase !== phase && (s.phase === "silent" || s.phase === "unplugged" || s.phase === "closed")) this.lost(s.phase);
-        if (s.phase === "ready" && this.owed.size) {
-          for (const c of this.owed) this.queueUp(c, true);
-          this.owed.clear();
-        }
+        if (s.phase === "ready") for (const c of this.owed) this.payUp(c);
         if (s.busy && s.busy !== busy && session.busy.holds("controls")) this.releaseAll(`Let go: ${s.busy}`);
         phase = s.phase;
         busy = s.busy;
@@ -202,10 +203,11 @@ export class Keys {
         // with taps the key counts as down before it is sent: if the answer is missed, it may be, and its up is owed
         if (this.rules.tap) return void (await this.sureDown(x, code));
         await this.send.down(x, code);
+        this.owed.delete(code); // this press has an up of its own
         this.isDown.add(code);
         this.changed();
       }, { control: true, code })
-      .catch((e) => this.failed(code, e));
+      .catch((e) => this.unpaid(code, e));
     this.changed();
   }
   up(code: number) {
@@ -251,13 +253,15 @@ export class Keys {
     this.changed();
   }
   /** The tab is closing: the up of every key that may be down sent now, waiting for nothing, also of those whose up is owed or still on
-   *  its way (sent twice it does no harm). False if one couldn't be. */
+   *  its way (sent twice it does no harm). False if one couldn't be: that one stays owed, for a page that comes back. */
   releaseAtOnce(): boolean {
     let ok = true;
-    for (const c of new Set([...this.isDown, ...this.latched, ...this.owed, ...this.going])) ok = (this.send.upAtOnce?.(c) ?? false) && ok;
+    for (const c of new Set([...this.isDown, ...this.latched, ...this.owed])) {
+      if (this.send.upAtOnce?.(c)) this.owed.delete(c);
+      else (this.owed.add(c), (ok = false));
+    }
     this.isDown.clear();
     this.latched.clear();
-    this.owed.clear();
     this.dropWaiting();
     this.pending.clear();
     return ok;
@@ -282,13 +286,14 @@ export class Keys {
         if (!this.isDown.has(code)) return; // let go meanwhile (`lost`)
         await this.sendUp(x, code);
       }, { control: true, code })
-      .catch((e) => this.failed(code, e));
+      .catch((e) => this.unpaid(code, e));
   }
   private async sureDown(x: Exchange, code: number) {
     this.isDown.add(code);
     this.changed();
     try {
       await this.send.down(x, code);
+      this.owed.delete(code);
     } catch (e) {
       if (!(e instanceof NoAnswer)) (this.isDown.delete(code), this.changed()); // it never went
       throw e;
@@ -319,27 +324,47 @@ export class Keys {
     if (n) this.pending.set(id, n);
     else this.pending.delete(id);
   }
-  /** `isDown` until it is asked for, `going` until it is answered: at no moment is the key in neither. */
+  /** `isDown` until it is asked for, `owed` until it is answered: at no moment is the key in neither. */
   private async sendUp(x: Exchange, code: number) {
-    this.going.add(code);
+    this.owed.add(code);
     this.isDown.delete(code);
     this.changed();
     try {
       await this.send.up(x, code);
-    } finally {
-      this.going.delete(code);
+    } catch (e) {
+      if (!(e instanceof NoAnswer)) this.owed.delete(code);
+      throw e;
     }
+    this.owed.delete(code);
   }
-  private queueUp(code: number, anyway = false) {
+  private queueUp(code: number) {
     const turned = this.turnedSoFar();
-    if (anyway) this.going.add(code); // it is in no other set any more
     this.session
       .run(async (x) => {
         await this.stepsFirst(x, turned);
-        if (!anyway && !this.isDown.has(code)) return; // its down never went out
+        if (!this.isDown.has(code)) return; // its down never went out, or its up is owed by now
         await this.sendUp(x, code);
       }, { code })
-      .catch((e) => (this.going.delete(code), this.failed(code, e)));
+      .catch((e) => this.unpaid(code, e));
+  }
+  /** An owed up. */
+  private payUp(code: number) {
+    if (this.going.has(code)) return;
+    this.going.add(code);
+    this.session
+      .run(async (x) => {
+        if (this.owed.has(code)) await this.sendUp(x, code);
+      }, { code })
+      .finally(() => this.going.delete(code))
+      .catch((e) => this.unpaid(code, e));
+  }
+  private unpaid(code: number, e: unknown) {
+    if (e instanceof NoAnswer && this.session.status.phase === "ready") {
+      // `lost` was not told, or it is over by now: nobody else sends the up
+      if (this.isDown.delete(code)) (this.latched.delete(code), this.owed.add(code));
+      if (this.owed.has(code)) return this.payUp(code);
+    }
+    this.failed(code, e);
   }
   private step(id: string) {
     const w = this.wheel(id);
