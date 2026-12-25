@@ -453,6 +453,34 @@ describe("G4 held keys", () => {
     await settle(s);
     expect(u.calls().slice(-2)).toEqual([2, UP + MUTE]);
   });
+  it("the tab closing while an up is owed or on its way: it is sent at once all the same", async () => {
+    const { u, s, k } = rig({ timeoutMs: 30 });
+    k.down(MUTE, { latch: true });
+    await settle(s);
+    u.silent = true;
+    await s.run((x) => x(call(1), result)).catch(() => undefined);
+    const owed = u.calls().length;
+    k.releaseAtOnce(); // still silent
+    expect(u.calls().slice(owed)).toEqual([UP + MUTE]);
+
+    // answered again, the up asked for, but its sender waits before it sends (a device that has to clear the line first)
+    const v = new Unit(), t = new Session(v, ping, 30), slow = new Keys(t, { ...sender, up: async (x, c) => (await wait(200), sender.up(x, c)), upAtOnce: (c) => (v.send(call(UP + c)), true) }, rules);
+    slow.down(MUTE, { latch: true });
+    await settle(t);
+    v.silent = true;
+    await t.run((x) => x(call(1), result)).catch(() => undefined);
+    v.silent = false;
+    void t.run((x) => x(call(2), result));
+    await wait(60);
+    expect([t.status.phase, v.calls().includes(UP + MUTE)]).toEqual(["ready", false]);
+    expect(slow.releaseAtOnce()).toBe(true);
+    expect(v.calls().at(-1)).toBe(UP + MUTE);
+    // and an up that was answered isn't sent once more
+    await wait(300);
+    const n = v.calls().length;
+    slow.releaseAtOnce();
+    expect(v.calls().length).toBe(n);
+  });
   it("a key held down by hand too long is let go", async () => {
     const u = new Unit();
     const s = new Session(u, ping, 100);

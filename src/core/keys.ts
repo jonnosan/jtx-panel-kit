@@ -112,6 +112,8 @@ export class Keys {
   private ears = new Set<() => void>();
   /** ups owed to a unit that stopped answering: sent when it answers again */
   private owed = new Set<number>();
+  /** ups on their way: queued or handed to the sender, not answered yet. The code has left the sets above, the key may still be down */
+  private going = new Set<number>();
   private offs: (() => void)[] = [];
 
   constructor(private readonly session: Session, private readonly send: KeySender, readonly rules: KeyRules) {
@@ -248,12 +250,14 @@ export class Keys {
     if (why && all.size) this.say(why);
     this.changed();
   }
-  /** The tab is closing: every held key's up sent now, waiting for nothing. False if one couldn't be. */
+  /** The tab is closing: the up of every key that may be down sent now, waiting for nothing, also of those whose up is owed or still on
+   *  its way (sent twice it does no harm). False if one couldn't be. */
   releaseAtOnce(): boolean {
     let ok = true;
-    for (const c of new Set([...this.isDown, ...this.latched])) ok = (this.send.upAtOnce?.(c) ?? false) && ok;
+    for (const c of new Set([...this.isDown, ...this.latched, ...this.owed, ...this.going])) ok = (this.send.upAtOnce?.(c) ?? false) && ok;
     this.isDown.clear();
     this.latched.clear();
+    this.owed.clear();
     this.dropWaiting();
     this.pending.clear();
     return ok;
@@ -275,9 +279,8 @@ export class Keys {
         await this.sureDown(x, code);
         const ms = this.rules.tap?.forMs ?? 0;
         if (ms) await sleep(ms);
-        if (!this.isDown.delete(code)) return; // let go meanwhile (`lost`)
-        this.changed();
-        await this.send.up(x, code);
+        if (!this.isDown.has(code)) return; // let go meanwhile (`lost`)
+        await this.sendUp(x, code);
       }, { control: true, code })
       .catch((e) => this.failed(code, e));
   }
@@ -316,17 +319,27 @@ export class Keys {
     if (n) this.pending.set(id, n);
     else this.pending.delete(id);
   }
+  /** `isDown` until it is asked for, `going` until it is answered: at no moment is the key in neither. */
+  private async sendUp(x: Exchange, code: number) {
+    this.going.add(code);
+    this.isDown.delete(code);
+    this.changed();
+    try {
+      await this.send.up(x, code);
+    } finally {
+      this.going.delete(code);
+    }
+  }
   private queueUp(code: number, anyway = false) {
     const turned = this.turnedSoFar();
+    if (anyway) this.going.add(code); // it is in no other set any more
     this.session
       .run(async (x) => {
         await this.stepsFirst(x, turned);
         if (!anyway && !this.isDown.has(code)) return; // its down never went out
-        this.isDown.delete(code);
-        this.changed();
-        await this.send.up(x, code);
+        await this.sendUp(x, code);
       }, { code })
-      .catch((e) => this.failed(code, e));
+      .catch((e) => (this.going.delete(code), this.failed(code, e)));
   }
   private step(id: string) {
     const w = this.wheel(id);
