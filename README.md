@@ -57,7 +57,7 @@ Nothing here has been tried on a unit. The Web MIDI port is written and tested a
 | N3 | Light brightness | a control's `lamp` (a name) and `lampColor`, prop `lamps(name)` 0 to 1. The app's CSS may style `.glow`. `lights` with colours work as before |
 | N4 | A key's down and up as one job | `rules.tap { afterMs, forMs }`: let go sooner than `afterMs` it is one job, held longer it goes down by itself; another key or knob used meanwhile makes it the held one. Without `tap` keys behave as before |
 | N5 | LICENSE | MIT |
-| N6 | Beside them: a touchpad (`Panel` kind `touch`, actions `slide`, `lift`); a *soft* miss (`x(message, match, ms, true)`: the caller pings itself, the session stays up); strips and texts with their own `fill`; `latchHint` | the app's CSS must give `.encoder` and `.touch` `touch-action: none` |
+| N6 | Beside them: a touchpad (`Panel` kind `touch`, actions `slide`, `lift`); a *soft* miss (`x(message, match, ms, true)`: the caller pings itself, the session stays up); strips and texts with their own `fill`; `labelSize`; `latchHint` | knobs and touchpad keep a finger's drag for themselves (CSS `touch-action` inside an SVG didn't: Chrome scrolled the page) |
 
 | ID | Left, or found on the way |
 |---|---|

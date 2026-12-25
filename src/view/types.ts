@@ -21,6 +21,8 @@ export interface Key extends Light {
   label: string;
   /** printed smaller under the label */
   sub?: string;
+  /** the label's size, if not the largest that fits */
+  labelSize?: number;
   /** what a screen reader says, if not the label */
   name?: string;
   /** printed small in the top right corner (a pad's note) */

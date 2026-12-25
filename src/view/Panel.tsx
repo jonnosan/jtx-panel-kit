@@ -292,7 +292,7 @@ function KeyView({ c, p }: { c: Key; p: Props }) {
   const lines = c.label.split("\n");
   const most = Math.max(...lines.map((t) => t.length), 1);
   const pad = c.look === "pad";
-  const fs = pad ? Math.min(c.h * 0.2, (c.w * 1.5) / most, 24) : Math.min(c.h * (lines.length > 1 ? 0.3 : 0.4), (c.w * 1.55) / most, 22);
+  const fs = c.labelSize ?? (pad ? Math.min(c.h * 0.2, (c.w * 1.5) / most, 24) : Math.min(c.h * (lines.length > 1 ? 0.3 : 0.4), (c.w * 1.55) / most, 22));
   const x0 = c.x - c.w / 2, y0 = c.y - c.h / 2;
   const top = pad ? c.y + c.h / 2 - 12 - fs * (lines.length - 1) * 1.1 : c.y - ((lines.length - 1) * fs * 1.05) / 2 + fs * 0.35 - (c.sub ? fs * 0.45 : 0) + (c.arrow ? fs * 0.45 : 0);
   return (
@@ -392,6 +392,9 @@ function WheelView({ c, p }: { c: Wheel; p: Props }) {
 /** how long an endless knob is held still before it counts as held and not clicked, ms */
 const KNOB_HOLD_MS = 300;
 
+/** A finger on it is for it: the page doesn't scroll. (`touch-action` in CSS isn't enough inside an SVG: Chrome scrolled.) */
+const noScroll = (e: TouchEvent) => e.preventDefault();
+
 /** Turned by dragging up or right, the mouse wheel (once focused) or the arrow keys; pressed by a click, Enter or Space. A drag
  *  is never a click; held still first, it is pressed, and dragging then turns it while pressed. */
 function EncoderView({ c, p }: { c: Encoder; p: Props }) {
@@ -427,7 +430,7 @@ function EncoderView({ c, p }: { c: Encoder; p: Props }) {
   return (
     <g
       class={`control encoder ${state ?? ""}`} role="spinbutton" aria-roledescription="endless knob" tabindex={0} aria-label={`${name}${c.untested ? ", untested on a unit" : ""}`}
-      aria-valuetext={p.say(c) || `turn with the arrow keys${clicks ? ", press with Enter" : ""}`} data-code={c.click}
+      aria-valuetext={p.say(c) || `turn with the arrow keys${clicks ? ", press with Enter" : ""}`} data-code={c.click} onTouchStart={noScroll}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -530,7 +533,7 @@ function TouchView({ c, p }: { c: Touch; p: Props }) {
   const said = at ? `X ${at.x}, Y ${at.y}` : (c.hint ?? "");
   return (
     <g
-      class="control touch" role="application" aria-roledescription="touchpad" tabindex={0} aria-label={`${c.label}: ${said}${c.untested ? ", untested on a unit" : ""}`}
+      class="control touch" role="application" aria-roledescription="touchpad" tabindex={0} aria-label={`${c.label}: ${said}${c.untested ? ", untested on a unit" : ""}`} onTouchStart={noScroll}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -548,7 +551,11 @@ function TouchView({ c, p }: { c: Touch; p: Props }) {
       onKeyUp={(e) => e.key.startsWith("Arrow") && lift()}
     >
       <title>{`${c.label}: slide a finger or the mouse, or use the arrow keys${c.untested ? " (untested on a unit)" : ""}`}</title>
+      <defs>
+        <pattern id={`dots-${c.id}`} width={16} height={16} patternUnits="userSpaceOnUse"><circle cx={8} cy={8} r={1.1} fill="currentColor" /></pattern>
+      </defs>
       <rect class="cap" x={c.x} y={c.y} width={c.w} height={c.h} rx={8} />
+      <rect class="dots" x={c.x} y={c.y} width={c.w} height={c.h - 32} fill={`url(#dots-${c.id})`} />
       {at && <circle class="spot" cx={c.x + (at.x / c.max) * c.w} cy={c.y + (1 - at.y / c.max) * c.h} r={10} />}
       <text class="t small" x={c.x + c.w / 2} y={c.y + c.h - 14} font-size={13} text-anchor="middle">{said || c.label}</text>
     </g>
