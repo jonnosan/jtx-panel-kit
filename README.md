@@ -5,8 +5,8 @@ Shared parts for browser panels of MIDI devices, and two users of them: a mock-u
 
 | ID | Folder | What it is |
 |---|---|---|
-| K1 | `src/core/` | no device and no UI library: `port` (one message in or out, reassembler, `Inbox` with recv and drain, log tap), `midi` (Web MIDI and the choice of ports), `timer` (worker timers, `yieldNow`), `monitor` (ping, peek, poke, call), `memory` (memory proven free), `session` (one request at a time, busy, refused codes, ping after a missed answer), `busy`, `keys` (held keys, latch, taps, data wheel and endless knobs), `pixels` (a pixel screen's picture), `guards` (Web Lock, wake lock, beforeunload), `poller`, `simulator`, `log` |
-| K2 | `src/view/` | `Panel.tsx` draws a panel from a data file: knobs, switches, buttons, pads, keys that go down and up, a data wheel, endless knobs that click, a text screen, a pixel screen, a touchpad, lights by colour or by brightness; `LogView.tsx` the MIDI log tab; `PortPicker.tsx` the choice of ports |
+| K1 | `src/core/` | no device and no UI library: `port` (one message in or out, reassembler, `Inbox` with recv and drain, log tap), `midi` (Web MIDI and the choice of ports), `timer` (worker timers, `yieldNow`), `monitor` (ping, peek, poke, call), `memory` (memory proven free), `session` (one request at a time, busy, refused codes, ping after a missed answer), `busy`, `keys` (held keys, latch, taps, data wheel and endless knobs), `pixels` (a pixel screen's picture), `guards` (Web Lock, wake lock, beforeunload), `poller`, `simulator`, `log`, `report` (a GitHub issue, filled in) |
+| K2 | `src/view/` | `Panel.tsx` draws a panel from a data file: knobs, switches, buttons, pads, keys that go down and up, a data wheel, endless knobs that click, a text screen, a pixel screen, a touchpad, lights by colour or by brightness; `LogView.tsx` the MIDI log tab; `PortPicker.tsx` the choice of ports; `Links.tsx` the footer for every tab (report a bug, the firmware's source, the page's source) and a bug link for the log and Help |
 | K3 | `apps/ave100/` | `panel.json` (controls, lights, events, positions), `device.ts` (messages), `unit.ts` (demo unit), `sound.ts` (its singer), the pages |
 | K4 | `apps/sr18/` | `panel.json` (48 keys, pads, screen, dial, rules, memory proven free), `device.ts` (monitor ops, the key writer), `meaning.ts` (the log's words), `unit.ts` (demo unit), `model.ts`, the pages |
 
@@ -25,7 +25,7 @@ Nothing here has been tried on a unit. The Web MIDI port is written and tested a
 `apps/sr18/src/model.ts` is the fuller example:
 
     const log = new Log(describe, 2048);                        // describe: this device's messages in words (poll, group, hidden)
-    const ports = new MidiPorts(await requestMidi(), remembered); // only on the owner's click; or a Simulator for the demo unit
+    const ports = new MidiPorts(await requestMidi()); // remembers the owner's ports by itself; only on the owner's click; or a Simulator for the demo unit
     const session = new Session(tap(ports.port, log.add), ping, timeoutMs, undefined, { refused });
     ports.watch((link, back) => { if (link !== "open") session.unplugged(); if (back) session.recheck(); });
     const keys = new Keys(session, { down, up, upAtOnce }, keyRules(panel.rules));   // held keys, latch, wheel
@@ -39,7 +39,7 @@ Nothing here has been tried on a unit. The Web MIDI port is written and tested a
 
 | ID | Part | State |
 |---|---|---|
-| G1 | A Web MIDI port, and choosing ports | **done** (`midi.ts`, `port.ts`, `PortPicker.tsx`): reassembler (real-time bytes out, also inside a SysEx; pieces joined), in and out chosen apart, no first-port default, names remembered (one match only), never switches port: unplugged sends nothing, the same port back (same id, or the one port with its name) is taken again and the session pings first; a port that won't open says another program may have it; `send(m, at)` timestamped. Tested against a fake Web MIDI only |
+| G1 | A Web MIDI port, and choosing ports | **done** (`midi.ts`, `port.ts`, `PortPicker.tsx`): reassembler (real-time bytes out, also inside a SysEx; pieces joined), in and out chosen apart, no first-port default, names remembered by itself in the browser, one key per page address (one match only; `null` turns it off), never switches port: unplugged sends nothing, the same port back (same id, or the one port with its name) is taken again and the session pings first; a port that won't open says another program may have it; `send(m, at)` timestamped. Tested against a fake Web MIDI only |
 | G2 | Timers that keep time in a hidden tab | **done** (`timer.ts`, `timer-worker.ts`): Session, Poller and Simulator use them; page timers where there is no worker, on `file:`, or when it dies. The build's policy has `worker-src 'self'`; the single file has no worker and uses page timers |
 | G3 | Setting "busy" | **done** (`busy.ts`, `Session`, `guards.ts`): a counter of reasons, each holding back controls, polling, both or neither; `Session.job` for long jobs (refused while any reason is open); another tab's Web Lock says busy after 500 ms; wake lock and beforeunload while a job runs. The SR-18 page says "the unit is playing" without holding STOP back |
 | G4 | Buttons that are held | **done** (`keys.ts`, `Panel` kind `key`): down and up for any key, latch from the data file's `latchable`, release all; let go on the stop key, busy, unplug, silence (the ups go when it answers again), unload (`releaseAtOnce`) and a hold past `holdMs` |

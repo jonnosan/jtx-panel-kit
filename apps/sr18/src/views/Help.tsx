@@ -1,7 +1,9 @@
+import type { Report } from "../../../../src/core/report.js";
+import { BugReport } from "../../../../src/view/Links.js";
 import { later, timersInWorker } from "../../../../src/core/timer.js";
 import { VERSION } from "../model.js";
 
-export function Help() {
+export function Help({ report }: { report: () => Report }) {
   later(() => undefined, 0); // the first timer starts the worker, if there is one
   return (
     <>
@@ -27,6 +29,7 @@ export function Help() {
         <li>The wrong port is chosen, or another program has it.</li>
         <li>The cable carries power only.</li>
         <li>Another tab of this page has the unit: the bar says so; close that tab.</li>
+        <li>Still stuck? <BugReport about={report} /> on GitHub, with the MIDI log pasted in.</li>
       </ul>
       <h2>This page</h2>
       <p>Version {VERSION}. Timers: <span id="timers">{timersInWorker() ? "in a worker (they keep time in a hidden tab)" : "the page's own (a hidden tab slows them down)"}</span>.</p>
@@ -38,7 +41,7 @@ export function Help() {
         <li>Not made or endorsed by Alesis. SR-18 and Alesis are trademarks of their owners.</li>
       </ul>
       <h2>Privacy</h2>
-      <p>The page sends nothing anywhere: it talks only to the MIDI port you choose. It keeps the names of the ports you chose in this browser, to find them next time.</p>
+      <p>The page sends nothing anywhere: it talks only to the MIDI port you choose. It keeps the names of the ports you chose in this browser, to find them next time. "Report a bug" opens a form on GitHub with the page's version, the firmware and the browser filled in; nothing is sent until you submit it there.</p>
     </>
   );
 }

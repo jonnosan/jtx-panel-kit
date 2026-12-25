@@ -3,11 +3,13 @@
  *  (the page's version, the unit's firmware, the browser). Nothing is downloaded. */
 import { useEffect, useReducer, useState } from "preact/hooks";
 import { hex, type Log } from "../core/log.js";
+import type { Report } from "../core/report.js";
+import { BugReport } from "./Links.js";
 
 const clock = (t: number) => new Date(t).toTimeString().slice(0, 8) + "." + String(t % 1000).padStart(3, "0");
 const line = (e: Log["entries"][number]) => `${clock(e.time)} ${e.dir === "out" ? "to unit  " : "from unit"} ${hex(e)}  ${e.text}`;
 
-export function LogView({ log, about, what = "the unit's screen and lights" }: { log: Log; about: () => string; what?: string }) {
+export function LogView({ log, about, report, what = "the unit's screen and lights" }: { log: Log; about: () => string; report?: () => Report; what?: string }) {
   const [, again] = useReducer((n: number) => n + 1, 0);
   const [polls, setPolls] = useState(log.all);
   const [copied, setCopied] = useState("");
@@ -35,6 +37,7 @@ export function LogView({ log, about, what = "the unit's screen and lights" }: {
         <label class="check"><input id="polls" type="checkbox" checked={polls} onChange={(e) => setPolls((log.all = e.currentTarget.checked))} /> Show the regular reading too</label>
         <button id="log-clear" onClick={() => log.clear()}>Clear</button>
         <button id="log-copy" onClick={() => void copy()}>Copy</button>
+        {report && <BugReport about={report} />}
         <span class="muted" role="status">{copied}</span>
       </div>
       <p class="muted" id="poll-count">Regular reading of {what}: <b>{log.pollCount.toLocaleString("en")}</b> messages{polls ? ", listed from now on" : ", counted but not listed"}. Kept: {log.size.toLocaleString("en")} of {log.maxBytes.toLocaleString("en")} bytes.</p>

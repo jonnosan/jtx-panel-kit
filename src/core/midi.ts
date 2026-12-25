@@ -71,6 +71,32 @@ export function samePort(ports: Choice[], chosen: Choice | null): Choice | null 
   return named.length === 1 ? (named[0] as Choice) : null;
 }
 
+/** One key per page address, so that two pages on one site don't share a choice. */
+const portsKey = () => `midi-ports:${globalThis.location?.pathname ?? ""}`;
+function readPorts(key: string | null): Partial<Record<Side, string>> {
+  const out: Partial<Record<Side, string>> = {};
+  if (key === null) return out;
+  try {
+    const kept = JSON.parse(globalThis.localStorage?.getItem(key) ?? "{}") as Record<string, unknown> | null;
+    for (const side of ["input", "output"] as const) {
+      const name = kept?.[side];
+      if (typeof name === "string" && name) out[side] = name;
+    }
+  } catch {
+    /* no storage, or not ours: chosen by hand */
+  }
+  return out;
+}
+function keepPorts(key: string | null, side: Side, name: string | null) {
+  if (key === null) return;
+  try {
+    const { [side]: _, ...rest } = readPorts(key);
+    globalThis.localStorage?.setItem(key, JSON.stringify(name ? { ...rest, [side]: name } : rest));
+  } catch {
+    /* no storage: chosen again next time */
+  }
+}
+
 /** The owner's choice of ports, and one Port over it that stays the same object while ports come and go. */
 export class MidiPorts {
   chosen: Record<Side, Choice | null> = { input: null, output: null };
@@ -80,6 +106,7 @@ export class MidiPorts {
   /** messages not sent because no port was there */
   unsent = 0;
   readonly port: Port;
+  private readonly key: string | null;
   private input: MidiInputLike | null = null;
   private output: MidiOutputLike | null = null;
   private ears = new Set<(m: Uint8Array) => void>();
@@ -88,8 +115,13 @@ export class MidiPorts {
   private readonly onMessage = (e: { data: Uint8Array | null }) => e.data && this.re.push(e.data);
   private readonly onState = () => void this.follow();
 
-  /** @param remembered the names chosen last time (Q11); used only where exactly one port has the name */
-  constructor(private readonly access: MidiAccessLike, remembered: Partial<Record<Side, string>> = {}) {
+  /** The owner's choice is remembered in this browser without the app doing anything: names only (Q11), used next time where
+   *  exactly one port has the name.
+   *  @param remember the storage key, if the page's own address won't do; null: remember nothing; names: the app
+   *  keeps them itself, as pages did before this. Privacy must mention what is kept */
+  constructor(private readonly access: MidiAccessLike, remember: string | null | Partial<Record<Side, string>> = portsKey()) {
+    this.key = typeof remember === "string" ? remember : null;
+    const remembered = typeof remember === "object" && remember ? remember : readPorts(this.key);
     access.addEventListener("statechange", this.onState);
     for (const side of ["input", "output"] as const) {
       const name = remembered[side];
@@ -118,6 +150,7 @@ export class MidiPorts {
   choose(side: Side, id: string | null): Promise<void> {
     this.chosen[side] = id === null ? null : (this.ports(side).find((p) => p.id === id) ?? null);
     this.problem = "";
+    keepPorts(this.key, side, this.chosen[side]?.name ?? null);
     return this.follow(true);
   }
   /** Told on every change of the link; `back` when the same port has returned or the owner chose another, so the unit must

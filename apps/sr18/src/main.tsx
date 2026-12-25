@@ -5,7 +5,8 @@ import { LogView } from "../../../src/view/LogView.js";
 import { Panel } from "../../../src/view/Panel.js";
 import { PortPicker } from "../../../src/view/PortPicker.js";
 import { panel } from "./device.js";
-import { Model, VERSION, useModel } from "./model.js";
+import { Footer } from "../../../src/view/Links.js";
+import { Model, SOURCES, VERSION, useModel } from "./model.js";
 import { Help } from "./views/Help.js";
 import { Play } from "./views/Play.js";
 
@@ -97,7 +98,7 @@ function Silent() {
       {p && (
         <>
           <h2>Which ports</h2>
-          <PortPicker ports={p} onChoose={(side, name) => m.rememberPort(side, name)} />
+          <PortPicker ports={p} />
         </>
       )}
       {(!p || p.link === "open") && (
@@ -120,6 +121,9 @@ function Silent() {
     </section>
   );
 }
+
+const firmware = () => (m.firmware ? `V2.07 monitor (${m.firmware.version}, ${m.firmware.signature})${m.mode === "demo" ? ", demo unit" : ""}` : "no answer from a unit");
+export const report = () => ({ repo: "jonnosan/jtx-panel-kit", page: `SR-18 remote panel, ${VERSION}`, firmware: firmware() });
 
 function App() {
   useModel(m);
@@ -164,14 +168,15 @@ function App() {
             ))}
           </nav>
           <div class="view" role="tabpanel" aria-labelledby={`tab-${tab}`}>
-            {tab === "help" ? <Help />
-              : tab === "log" ? <LogView log={m.log} what="the screen and the run flag" about={() => `SR-18 remote panel, ${VERSION}; ${m.firmware ? `V2.07 monitor (${m.firmware.version}, ${m.firmware.signature})${m.mode === "demo" ? ", demo unit" : ""}` : "no answer from a unit"}`} />
+            {tab === "help" ? <Help report={report} />
+              : tab === "log" ? <LogView log={m.log} what="the screen and the run flag" about={() => `SR-18 remote panel, ${VERSION}; ${firmware()}`} report={report} />
               : m.mode === "none" ? <Start />
               : waiting ? <Silent />
               : <Play m={m} />}
           </div>
         </main>
       </div>
+      <Footer about={report} sources={SOURCES} />
       <footer>An independent project, not made or endorsed by Alesis. This page has not been tried on a real SR-18 yet: the demo unit is a model.</footer>
     </>
   );

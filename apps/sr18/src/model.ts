@@ -3,7 +3,7 @@ import { useEffect, useReducer } from "preact/hooks";
 import { guardJobs, holdUnit } from "../../../src/core/guards.js";
 import { Keys } from "../../../src/core/keys.js";
 import { Log } from "../../../src/core/log.js";
-import { MidiPorts, midiSupport, requestMidi, type Side } from "../../../src/core/midi.js";
+import { MidiPorts, midiSupport, requestMidi } from "../../../src/core/midi.js";
 import { Poller } from "../../../src/core/poller.js";
 import { tap, type Port } from "../../../src/core/port.js";
 import { Session } from "../../../src/core/session.js";
@@ -12,17 +12,10 @@ import { describer } from "./meaning.js";
 import { DemoUnit } from "./unit.js";
 
 export const VERSION = "kit panel 1, 23 Dec 2026";
+const REPO = "https://github.com/jonnosan/jtx-panel-kit";
+export const SOURCES = { firmware: "https://github.com/jonnosan/sr18-librarian/tree/main/firmware", page: `${REPO}/tree/main/apps/sr18` };
 export const LOCK = "sr18-unit";
 type Topic = "state" | "screen";
-const REMEMBER = "sr18-ports";
-
-function remembered(): Partial<Record<Side, string>> {
-  try {
-    return JSON.parse(localStorage.getItem(REMEMBER) ?? "{}") as Partial<Record<Side, string>>;
-  } catch {
-    return {};
-  }
-}
 
 export class Model {
   mode: "none" | "demo" | "unit" = "none";
@@ -78,7 +71,7 @@ export class Model {
       return this.tell();
     }
     this.stop();
-    const ports = new MidiPorts(access, remembered());
+    const ports = new MidiPorts(access);
     this.ports = ports;
     this.mode = "unit";
     this.link(ports.port);
@@ -93,17 +86,6 @@ export class Model {
     if (ports.link === "open") s?.recheck();
     else s?.unplugged();
     this.tell();
-  }
-  /** The owner chose a port: remembered by name for next time (Q11). */
-  rememberPort(side: Side, name: string | null) {
-    try {
-      const r = remembered();
-      if (name) r[side] = name;
-      else delete r[side];
-      localStorage.setItem(REMEMBER, JSON.stringify(r));
-    } catch {
-      /* no storage: chosen again next time */
-    }
   }
 
   private link(port: Port) {

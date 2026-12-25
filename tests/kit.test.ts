@@ -4,6 +4,7 @@ import { KeepAwake, guardJobs, holdUnit } from "../src/core/guards.js";
 import { Keys, keyRules, type KeySender } from "../src/core/keys.js";
 import { checkFree, freeList, NotFree } from "../src/core/memory.js";
 import { MidiPorts, samePort, type MidiAccessLike, type MidiInputLike, type MidiOutputLike } from "../src/core/midi.js";
+import { reportUrl } from "../src/core/report.js";
 import { Monitor, from7 } from "../src/core/monitor.js";
 import { Inbox, MidiReassembler, type Port } from "../src/core/port.js";
 import { NoAnswer, Refused, Session, type Exchange } from "../src/core/session.js";
@@ -133,7 +134,58 @@ class FakeMidi implements MidiAccessLike {
 }
 const tick = () => wait(0);
 
+/** Run `job` with a browser storage holding `kept`. */
+function withStorage<T>(kept: Record<string, string>, job: () => T): T {
+  const was = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (k: string) => kept[k] ?? null, setItem: (k: string, v: string) => void (kept[k] = v) } });
+  try {
+    return job();
+  } finally {
+    if (was) Object.defineProperty(globalThis, "localStorage", was);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+}
+
+describe("report a bug", () => {
+  it("opens a new issue in the repo with the page, the firmware and the browser filled in", () => {
+    const url = new URL(reportUrl({ repo: "someone/some-panel", page: "Panel & co, 1", firmware: "2.0 #3", browser: "Test/1" }));
+    expect(url.origin + url.pathname).toBe("https://github.com/someone/some-panel/issues/new");
+    const body = url.searchParams.get("body") ?? "";
+    for (const part of ["What happened", "What I expected", "MIDI log", "Page: Panel & co, 1", "Firmware: 2.0 #3", "Browser: Test/1"]) expect(body).toContain(part);
+  });
+});
+
 describe("G1 choosing ports", () => {
+  it("remembers the owner's choice by itself, by name; a side unchosen is forgotten; null remembers nothing", async () => {
+    const midi = new FakeMidi(), kept: Record<string, string> = {};
+    midi.plug("a", "Interface A");
+    midi.plug("b", "Interface B");
+    const first = withStorage(kept, () => new MidiPorts(midi));
+    withStorage(kept, () => (void first.choose("input", "b"), void first.choose("output", "a")));
+    await tick();
+    const next = withStorage(kept, () => new MidiPorts(midi));
+    await tick();
+    expect([next.link, next.chosen.input?.name, next.chosen.output?.name]).toEqual(["open", "Interface B", "Interface A"]);
+    withStorage(kept, () => void first.choose("input", null));
+    expect(Object.values(kept)).toEqual(['{"output":"Interface A"}']);
+    const own = withStorage(kept, () => new MidiPorts(midi, { input: "Interface A", output: "Interface A" }));
+    withStorage(kept, () => void own.choose("output", "b"));
+    expect([own.chosen.input?.name, Object.values(kept)]).toEqual(["Interface A", ['{"output":"Interface A"}']]); // an app that keeps them itself
+    const off = withStorage(kept, () => new MidiPorts(midi, null));
+    withStorage(kept, () => void off.choose("input", "a"));
+    expect([off.chosen.output, Object.values(kept)]).toEqual([null, ['{"output":"Interface A"}']]);
+  });
+  it("a broken or strange memory, or none, chooses nothing", async () => {
+    const midi = new FakeMidi();
+    midi.plug("a", "Interface A");
+    for (const text of ["{broken", "null", "[1]", '{"input":5}']) {
+      const p = withStorage({ t: text }, () => new MidiPorts(midi, "t"));
+      expect([p.link, p.chosen.input, p.chosen.output]).toEqual(["none", null, null]);
+    }
+    const p = new MidiPorts(midi, "t");
+    await p.choose("input", "a");
+    expect(p.chosen.input?.name).toBe("Interface A");
+  });
   it("chooses nothing by itself: no first port, nothing sent", async () => {
     const midi = new FakeMidi();
     midi.plug("a", "Interface A");
@@ -148,13 +200,13 @@ describe("G1 choosing ports", () => {
     const midi = new FakeMidi();
     midi.plug("x1", "Unit");
     midi.plug("x2", "Other");
-    const p = new MidiPorts(midi, { input: "Unit", output: "Unit" });
+    const p = withStorage({ t: '{"input":"Unit","output":"Unit"}' }, () => new MidiPorts(midi, "t"));
     const seen: boolean[] = [];
     p.watch((_l, back) => seen.push(back));
     await tick();
     expect([p.link, p.chosen.output?.id, seen]).toEqual(["open", "x1", [true]]); // opened by itself: the unit is asked first
     midi.plug("x3", "Unit");
-    const q = new MidiPorts(midi, { input: "Unit", output: "Unit" });
+    const q = withStorage({ t: '{"input":"Unit","output":"Unit"}' }, () => new MidiPorts(midi, "t"));
     await tick();
     expect(q.link).toBe("none");
     expect(samePort([{ id: "1", name: "A" }], { id: "9", name: "B" })).toBeNull();
