@@ -482,7 +482,10 @@ function EncoderView({ c, p }: { c: Encoder; p: Props }) {
 function PixelView({ c, p }: { c: PixelScreen; p: Props }) {
   const px = p.pixels?.(c) ?? null;
   const [, again] = useState(0);
-  useEffect(() => px?.subscribe(() => again((n) => n + 1)), [px]);
+  useEffect(() => {
+    again((n) => n + 1); // what changed between the first drawing and now
+    return px?.subscribe(() => again((n) => n + 1));
+  }, [px]);
   const drawn = useRef<{ px: Pixels | null; bands: { stamp: number; paths: [number, string][] }[] }>({ px: null, bands: [] });
   if (drawn.current.px !== px) drawn.current = { px, bands: [] };
   const bands = px ? Array.from({ length: px.bands }, (_, b) => {
