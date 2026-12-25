@@ -88,6 +88,26 @@ describe("N2 endless knobs", () => {
     await wait(20);
     expect(u.acts().length).toBe(3);
   });
+  it("the steps that wait go before a click, and before the up of a key held under them", async () => {
+    const { u, k } = rig();
+    k.turn(3, "left");
+    k.press(3);
+    k.turn(-2, "right"); // after the press: stays after it
+    await wait(80);
+    const L = STEP + 11, R = STEP + 14;
+    expect(u.acts()).toEqual([L, L, L, DOWN + 3, UP + 3, R, R]);
+    k.down(1, { latch: true });
+    k.up(1);
+    k.turn(3, "left");
+    k.releaseAll(); // drops what waits
+    await wait(40);
+    expect(u.acts().slice(7).filter((n) => n === L).length).toBeLessThanOrEqual(1);
+    k.down(4);
+    k.turn(3, "left");
+    k.up(4);
+    await wait(60);
+    expect(u.acts().slice(-5)).toEqual([DOWN + 4, L, L, L, UP + 4]);
+  });
   it("a key pressed just before a turn is held under it", async () => {
     const { u, k } = rig();
     k.down(3);

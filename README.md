@@ -53,7 +53,7 @@ Nothing here has been tried on a unit. The Web MIDI port is written and tested a
 | ID | Part added for pages with a pixel screen and endless knobs (25 Dec 2026) | How |
 |---|---|---|
 | N1 | A pixel screen | `Pixels(width, height)`, `put(area, shades)`: whole or in pieces, any size, up to 256 shades. `Panel` kind `pixels` with `palette`, prop `pixels`; only the bands of 8 rows that changed are drawn again. Tested at 128 x 64 and 320 x 240 |
-| N2 | Knobs that turn without end and click | `Panel` kind `encoder` (`inc`, `dec`, `click`): drag, mouse wheel, arrow keys; a click is `press`, held still 0.3 s is `down` until let go, and it turns while down. `rules.wheels[id]`, `keys.turn(n, id)`; `KeySender.step` where a step is one message |
+| N2 | Knobs that turn without end and click | `Panel` kind `encoder` (`inc`, `dec`, `click`): drag, mouse wheel, arrow keys; a click is `press`, held still 0.3 s is `down` until let go, and it turns while down. `rules.wheels[id]`, `keys.turn(n, id)`; `KeySender.step` where a step is one message; steps that wait go before a click that came after them |
 | N3 | Light brightness | a control's `lamp` (a name) and `lampColor`, prop `lamps(name)` 0 to 1. The app's CSS may style `.glow`. `lights` with colours work as before |
 | N4 | A key's down and up as one job | `rules.tap { afterMs, forMs }`: let go sooner than `afterMs` it is one job, held longer it goes down by itself; another key or knob used meanwhile makes it the held one. Without `tap` keys behave as before |
 | N5 | LICENSE | MIT |

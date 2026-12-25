@@ -17,7 +17,8 @@
  *  - **The wheel.** Steps ADD UP into one signed count (a step back cancels one on), at most `most` either way, more are
  *    dropped. One step is sent at a time, the next only when the last was answered, and each step queues behind what was asked
  *    meanwhile, so a wheel kept turning can't hold other keys back. A panel with several endless knobs names them in
- *    `rules.wheels`; each has its own count. */
+ *    `rules.wheels`; each has its own count, and the steps that wait when a key goes down or up are sent before it, in its job:
+ *    turning to a menu's line and clicking takes that line. (`rules.wheel` keeps to the rule above.) */
 import { NoAnswer, Refused, type Exchange, type Session } from "./session.js";
 import { later, sleep } from "./timer.js";
 
@@ -192,8 +193,10 @@ export class Keys {
     this.goDown(code);
   }
   private goDown(code: number) {
+    const turned = this.turnedSoFar();
     this.session
       .run(async (x) => {
+        await this.stepsFirst(x, turned);
         // with taps the key counts as down before it is sent: if the answer is missed, it may be, and its up is owed
         if (this.rules.tap) return void (await this.sureDown(x, code));
         await this.send.down(x, code);
@@ -265,8 +268,10 @@ export class Keys {
   /** Down and up as one job: nothing else goes out between them. */
   private tapNow(code: number) {
     this.changed();
+    const turned = this.turnedSoFar();
     this.session
       .run(async (x) => {
+        await this.stepsFirst(x, turned);
         await this.sureDown(x, code);
         const ms = this.rules.tap?.forMs ?? 0;
         if (ms) await sleep(ms);
@@ -312,8 +317,10 @@ export class Keys {
     else this.pending.delete(id);
   }
   private queueUp(code: number, anyway = false) {
+    const turned = this.turnedSoFar();
     this.session
       .run(async (x) => {
+        await this.stepsFirst(x, turned);
         if (!anyway && !this.isDown.has(code)) return; // its down never went out
         this.isDown.delete(code);
         this.changed();
@@ -329,15 +336,7 @@ export class Keys {
     const code = waits > 0 ? w.inc : w.dec;
     this.session
       .run(async (x) => {
-        const n = this.pending.get(id) ?? 0;
-        const s = Math.sign(n);
-        if (!s) return;
-        const c = s > 0 ? w.inc : w.dec;
-        this.setPending(id, n - s);
-        this.changed();
-        if (this.send.step) return void (await this.send.step(x, c));
-        await this.send.down(x, c);
-        await this.send.up(x, c);
+        await this.oneStep(x, id, w);
       }, { control: true, code })
       .then(
         () => (this.stepping.delete(id), this.step(id)),
@@ -347,6 +346,28 @@ export class Keys {
           this.failed(code, e);
         },
       );
+  }
+  private async oneStep(x: Exchange, id: string, w: WheelRule) {
+    const n = this.pending.get(id) ?? 0;
+    const s = Math.sign(n);
+    if (!s) return;
+    const c = s > 0 ? w.inc : w.dec;
+    this.setPending(id, n - s);
+    this.changed();
+    if (this.send.step) return void (await this.send.step(x, c));
+    await this.send.down(x, c);
+    await this.send.up(x, c);
+  }
+  /** The named knobs' steps that wait now. */
+  private turnedSoFar() {
+    return [...this.pending].filter(([id]) => id !== MAIN);
+  }
+  /** Sends those of them that still wait. */
+  private async stepsFirst(x: Exchange, turned: [string, number][]) {
+    for (const [id, was] of turned) {
+      const w = this.wheel(id);
+      for (let left = Math.abs(was); w && left > 0 && Math.sign(this.pending.get(id) ?? 0) === Math.sign(was); left--) await this.oneStep(x, id, w);
+    }
   }
   private dropWheel() {
     this.pending.clear();
