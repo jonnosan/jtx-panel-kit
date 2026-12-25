@@ -561,6 +561,29 @@ describe("G4 held keys", () => {
       expect([u.calls().at(-1), [...k.state().latched]], name).toEqual([DOWN + MUTE, [MUTE]]);
     }
   });
+  it("a down that the unit took with its answer lost is let go, held by hand or by a latch, with taps or without", async () => {
+    for (const tap of [false, true]) for (const latch of [false, true]) for (const deaf of [1, 2, 6]) {
+      const what = `tap ${tap}, latch ${latch}, ${deaf} answers lost`;
+      const u = new Unit(), s = new Session(u, ping, 30), k = new Keys(s, sender, keyRules({ latchable: [MUTE], ...(tap ? { tap: { afterMs: 10, forMs: 1 } } : {}) }));
+      const send = u.send.bind(u);
+      let left = 0;
+      u.send = (m) => {
+        u.silent = left > 0; // it is only not heard: the unit does what it is told, and `calls` counts it
+        send(m);
+        if (u.silent) left--;
+      };
+      await s.run((x) => x(call(1), result));
+      left = deaf;
+      k.down(MUTE, { latch });
+      await wait(40);
+      if (!latch) k.up(MUTE);
+      for (let i = 0; i < 8; i++) (await s.run((x) => x(call(1), result)).catch(() => undefined), await wait(10));
+      await settle(s);
+      const ours = u.calls().filter((c) => c === DOWN + MUTE || c === UP + MUTE);
+      if (ours.includes(DOWN + MUTE)) expect(ours.at(-1), what).toBe(UP + MUTE);
+      expect([...k.state().down], what).toEqual([]);
+    }
+  });
   it("a key held down by hand too long is let go", async () => {
     const u = new Unit();
     const s = new Session(u, ping, 100);

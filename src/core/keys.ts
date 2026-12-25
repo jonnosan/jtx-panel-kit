@@ -207,7 +207,14 @@ export class Keys {
         if (latch && losses !== this.losses && !this.latched.has(code)) return;
         // with taps the key counts as down before it is sent: if the answer is missed, it may be, and its up is owed
         if (this.rules.tap) return void (await this.sureDown(x, code));
-        await this.send.down(x, code);
+        try {
+          await this.send.down(x, code);
+        } catch (e) {
+          // the unit may have it, with only the answer lost: its up is owed. `lost` has run by now, if it runs at all
+          const { phase } = this.session.status;
+          if (e instanceof NoAnswer && phase !== "unplugged" && phase !== "closed") this.owed.add(code);
+          throw e;
+        }
         this.owed.delete(code); // this press has an up of its own
         this.isDown.add(code);
         this.changed();
