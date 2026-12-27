@@ -3,7 +3,7 @@ export interface Allowed {
   /** a share (0.08) of the maker's bytes that is knowingly let into the recipe, and so made public */
   makersBytes?: number;
 }
-export interface Share { bytes: number; of: number; share: number; most: { at: number; bytes: number } }
+export interface Share { bytes: number; of: number; share: number; most: { at: number; bytes: number }; worst: { at: number; bytes: number } }
 export declare function makeRecipe(maker: Uint8Array, ours: Uint8Array, version: string, allowed?: Allowed): Recipe;
 /** how many of our bytes in a recipe stand in the maker's file too, in pieces of 8 or more */
 export declare function makersShare(maker: Uint8Array, recipe: Recipe): Share;

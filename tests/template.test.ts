@@ -87,6 +87,28 @@ describe("a recipe from two files", () => {
   });
 });
 
+describe("the maker's code in a big recipe of ours", () => {
+  const noise = (length: number, seed: number) => { let s = seed; return Uint8Array.from({ length }, () => (s = (Math.imul(s, 1103515245) + 12345) >>> 0) >>> 24); };
+  const big = noise(65536, 7), join = (...x: Uint8Array[]) => Uint8Array.from(x.flatMap((b) => [...b]));
+  const patched = (n: number, every: number) => big.slice(1000, 1000 + n).map((b, i) => (i % every === 0 ? b ^ 0x55 : b));
+  it("is refused where it stands, however small a share it is, also when a share is allowed", () => {
+    for (const [n, more] of [[8192, 200_000], [600, 60_000]] as const)
+      for (const allowed of [{}, { makersBytes: 0.08 }]) expect(() => makeRecipe(big, join(big, noise(more / 2, 3), patched(n, 20), noise(more / 2, 4)), "1", allowed), String(n)).toThrow(/^\d+ of the 512 bytes of ours from \d+ on stand in the maker's file too/);
+  });
+  it("is named by its place in our file", () => {
+    const r = { version: "1", stock: "", result: "", edits: [{ at: 40, was: { at: 40, length: 4, sha256: "" }, now: "01020304" }], append: { padTo: big.length, pieces: [Buffer.from(join(noise(5000, 3), patched(512, 20), noise(5000, 4))).toString("hex")] } };
+    const { worst } = makersShare(big, r);
+    expect(Math.abs(worst.at - (big.length + 5000))).toBeLessThan(30);
+    expect(worst.bytes).toBeGreaterThan(450);
+  });
+  it("is refused by its plain number too, where it is spread thin, until somebody has looked", () => {
+    const ours = noise(200_000, 3);
+    for (let i = 0; i < 150; i++) ours.set(big.subarray(i * 100, i * 100 + 20), i * 1300);
+    expect(makersShare(big, makeRecipe(big, join(big, ours), "1", { makersBytes: 0.02 })).bytes).toBe(3002);
+    expect(() => makeRecipe(big, join(big, ours), "1")).toThrow("3002 bytes in this recipe stand in the maker's file too: only 1.5% of it");
+  });
+});
+
 describe("the installer's order", () => {
   const image = async (b: number) => { const bytes = new Uint8Array(4).fill(b); return { bytes, sum: await sha256(bytes) }; };
   const images = async (): Promise<Images> => ({ on: await image(1), off: await image(2) });

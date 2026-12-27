@@ -8,8 +8,9 @@
 //
 // Moved code seldom stays the same to the last byte: every address in it changes. So it also counts how many of our bytes stand in the maker's file
 // somewhere, in pieces of 8 or more, prints the share, and stops above a small one. Code of our own for the same processor has a few such pieces by
-// accident. Look at what it names. If it is truly ours, `--makers-bytes 8%` says so: "I have looked, and up to 8% of what goes public here may be
-// the maker's own bytes". It never lets 24 of them in a row through.
+// accident. Look at what it names. It looks at every stretch of 512 of our bytes too, and at the plain number: in a big recipe a whole moved routine is a
+// small share. If it is truly ours, `--makers-bytes 8%` says so: "I have looked, and up to 8% of what goes public here may be
+// the maker's own bytes". It lifts the limit on the number too. It never lets through 24 of them in a row, nor a stretch that is mostly the maker's.
 // What it can't see: code in which no 8 bytes in a row are as they were.
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -25,6 +26,8 @@ const PIECE = 8, KINDS = 4;
 /** more of the maker's than this, in bytes and as a share of ours, stops it */
 /* a finished firmware of ours, reviewed by hand, had 3.2% */
 const FEW = 24, SHARE = 0.05;
+/** in any stretch of ours this long, and as a plain number, whatever the share: samples or tables of our own must not hide what was moved */
+const STRETCH = 512, MOSTLY = 0.5, MOST = 2048;
 
 /** Our bytes in a recipe: [where they go, the bytes] */
 function piecesOf(recipe) {
@@ -37,20 +40,29 @@ function piecesOf(recipe) {
   return out;
 }
 /** How many of the bytes in a recipe stand in the maker's file too, anywhere, in pieces of 8 or more: { bytes, of, share, most: the piece with the most
- *  of them, { at, bytes } }. Pieces that a recipe copies from the owner's file (`from`) aren't in it, and don't count. */
+ *  of them, { at, bytes }, worst: the 512 of our bytes, one after the other in the recipe, with the most of them, { at, bytes } }. Pieces that a recipe copies from the owner's file (`from`) aren't in it, and don't count. */
 export function makersShare(maker, recipe) {
   const pieces = piecesOf(recipe), all = Buffer.from(maker), wanted = new Set(), there = new Set();
   const windows = (b, see) => { for (let i = 0; i + PIECE <= b.length; i++) see(b.toString("latin1", i, i + PIECE), i); };
   for (const [, b] of pieces) windows(b, (w) => new Set(w).size >= KINDS && wanted.add(w));
   if (wanted.size) windows(all, (w) => wanted.has(w) && there.add(w));
   let bytes = 0, of = 0, most = { at: 0, bytes: 0 };
+  const theirs = Buffer.alloc(pieces.reduce((n, [, b]) => n + b.length, 0)); // one for every byte of ours that is the maker's
   for (const [at, b] of pieces) {
     let end = 0, n = 0;
-    windows(b, (w, i) => { if (there.has(w)) (n += i + PIECE - Math.max(end, i)), (end = i + PIECE); });
+    windows(b, (w, i) => { if (there.has(w)) (n += i + PIECE - Math.max(end, i)), (end = i + PIECE), theirs.fill(1, of + i, of + end); });
     bytes += n, of += b.length;
     if (n > most.bytes) most = { at, bytes: n };
   }
-  return { bytes, of, share: of ? bytes / of : 0, most };
+  let now = 0, top = 0, last = 0;
+  for (let i = 0; i < theirs.length; i++) {
+    now += theirs[i] - (i >= STRETCH ? theirs[i - STRETCH] : 0);
+    if (now > top) (top = now), (last = i);
+  }
+  // where that is in our file: the piece that the stretch's first byte lies in
+  let at = Math.max(0, last + 1 - STRETCH), i = 0;
+  while (i < pieces.length - 1 && at >= pieces[i][1].length) at -= pieces[i++][1].length;
+  return { bytes, of, share: of ? bytes / of : 0, most, worst: { at: (pieces[i]?.[0] ?? 0) + at, bytes: top } };
 }
 export const percent = (share) => `${(share * 100).toFixed(1)}%`;
 
@@ -74,9 +86,13 @@ export function makeRecipe(maker, ours, version, { makersBytes } = {}) {
       const run = now.subarray(i, i + RUN);
       if (new Set(run).size > 4 && all.includes(run)) throw new Error(`the piece at ${at} holds ${RUN} bytes in a row that are the maker's own (at ${all.indexOf(run)} in the maker's file): nothing was written`);
     }
-  const { bytes, of, share, most } = makersShare(maker, recipe);
+  const { bytes, of, share, most, worst } = makersShare(maker, recipe);
   if (bytes > FEW && share > (makersBytes ?? SHARE))
     throw new Error(`${bytes} of the ${of} bytes in this recipe (${percent(share)}) stand in the maker's file too, ${most.bytes} of them in the piece at ${most.at}: that looks like the maker's code, moved. Nothing was written. Copy it from the owner's file (append with { from, length, was }), or, if you have looked and it is ours, allow a share (--makers-bytes)`);
+  if (worst.bytes > STRETCH * Math.max(MOSTLY, makersBytes ?? 0))
+    throw new Error(`${worst.bytes} of the ${STRETCH} bytes of ours from ${worst.at} on stand in the maker's file too: that is the maker's code, moved, however small a share of the recipe it is (${percent(share)}). Nothing was written. Copy it from the owner's file (append with { from, length, was })`);
+  if (makersBytes === undefined && bytes > MOST && share <= SHARE)
+    throw new Error(`${bytes} bytes in this recipe stand in the maker's file too: only ${percent(share)} of it, but more than ${MOST} in all, most of them in the piece at ${most.at}. Nothing was written. Copy them from the owner's file (append with { from, length, was }), or, if you have looked and it is ours, allow a share (--makers-bytes)`);
   return recipe;
 }
 /** "--makers-bytes 8%" taken out of a script's arguments, as `makeRecipe` wants it. */
