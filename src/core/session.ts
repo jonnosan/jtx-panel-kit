@@ -138,7 +138,8 @@ export class Session {
       end();
     }
   }
-  /** Resolves once no job is running (one already under way finishes first; what waits behind a reason stays waiting). For
+  /** Resolves once no job is running (one already under way finishes first). Only with `ownOnly` does what waits behind a
+   *  reason stay waiting: without it a plain `run` may still go under the caller's reason. For
    *  a caller that talks to the port itself while its own reason holds the session: so that its first message can't fall
    *  inside a job begun before it. */
   idle(): Promise<void> {

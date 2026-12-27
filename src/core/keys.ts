@@ -379,8 +379,9 @@ export class Keys {
     this.owed.delete(code);
   }
   private queueUp(code: number) {
-    // no down went out nor is on its way (refused, or never asked for): nothing to let go, and no job to queue
-    if (!this.isDown.has(code) && !this.downing.has(code)) return;
+    // no down went out nor is on its way (refused, or never asked for), and no up is owed from a silent spell: nothing to let
+    // go, and no job to queue. An owed up still queues a job: it brings the ping, and payUp sends the up
+    if (!this.isDown.has(code) && !this.downing.has(code) && !this.owed.has(code)) return;
     const turned = this.turnedSoFar();
     this.session
       .run(async (x) => {

@@ -21,7 +21,7 @@ interface LocksLike {
 export function holdUnit(name: string, busy: Busy, o: { graceMs?: number; locks?: LocksLike | null; why?: string; onHeld?: () => void } = {}): () => void {
   const locks = o.locks === undefined ? ((globalThis.navigator as unknown as { locks?: LocksLike } | undefined)?.locks ?? null) : o.locks;
   if (!locks?.request) {
-    o.onHeld?.();
+    if (o.onHeld) queueMicrotask(o.onHeld); // after holdUnit has returned, as on the lock path
     return () => undefined;
   }
   const why = o.why ?? "Another tab of this page is using the unit. Close it, or wait until it lets go.";
@@ -34,8 +34,15 @@ export function holdUnit(name: string, busy: Busy, o: { graceMs?: number; locks?
     end?.();
     end = null;
     if (gone) return Promise.resolve(true);
-    o.onHeld?.();
-    return new Promise<boolean>((r) => (free = () => r(true)));
+    const held = new Promise<boolean>((r) => (free = () => r(true)));
+    try {
+      o.onHeld?.(); // `free` is set first, so a release from inside onHeld lets go of the lock
+    } catch (e) {
+      queueMicrotask(() => {
+        throw e;
+      });
+    }
+    return held;
   };
   void locks.request(name, { ifAvailable: true }, async (lock) => {
     if (lock) return hold(lock);

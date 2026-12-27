@@ -45,19 +45,49 @@ const sender = {
 };
 
 describe("holdUnit: onHeld", () => {
-  it("is told at once without locks, and only once the lock is this tab's with them", () => {
+  it("is told just after holdUnit returns without locks, and only once the lock is this tab's with them", async () => {
     const told: string[] = [];
     const busy = new Session(answering().port, PING).busy;
-    holdUnit("x", busy, { locks: null, onHeld: () => told.push("none") });
+    let ret: (() => void) | null = null;
+    ret = holdUnit("x", busy, { locks: null, onHeld: () => told.push(ret ? "none, after return" : "none, before return") });
+    expect(told).toEqual([]);
+    await Promise.resolve();
     let fn: ((l: unknown) => Promise<unknown>) | null = null;
     holdUnit("y", busy, { locks: { request: (_n, o, f) => (o.ifAvailable ? f(null) : ((fn = f), new Promise(() => undefined))) }, onHeld: () => told.push("got") });
-    expect(told).toEqual(["none"]);
+    expect(told).toEqual(["none, after return"]);
     void fn!({});
-    expect(told).toEqual(["none", "got"]);
+    expect(told).toEqual(["none, after return", "got"]);
+  });
+  it("a release from inside onHeld lets go of the lock (R14 F2)", async () => {
+    const busy = new Session(answering().port, PING).busy;
+    let settled = false;
+    let release: () => void = () => undefined;
+    release = holdUnit("z", busy, {
+      locks: { request: (_n, _o, f) => Promise.resolve().then(() => f({})).then(() => void (settled = true)) },
+      onHeld: () => release(),
+    });
+    await sleep(20);
+    expect(settled).toBe(true);
   });
 });
 
 describe("Keys: no up without a down, and forget", () => {
+  it("an up owed from a silent spell still goes as soon as the key is let go (R14 F1)", async () => {
+    const { port, sent, o } = answering();
+    const s = new Session(port, PING, 50);
+    const k = new Keys(s, sender, keyRules());
+    k.down(5);
+    await sleep(20);
+    o.answer = false;
+    await s.run(ask(0x40)).catch(() => undefined); // the unit falls silent with the key held
+    o.answer = true;
+    sent.length = 0;
+    k.up(5);
+    await sleep(100);
+    expect(sent).toEqual(["10", "30 05"]);
+    expect(s.status.phase).toBe("ready");
+    k.dispose();
+  });
   it("an up whose down never went out queues nothing, so a doubtful session sends no ping", async () => {
     const { port, sent } = answering();
     const s = new Session(port, PING, 100);
