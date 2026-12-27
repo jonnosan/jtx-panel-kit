@@ -756,17 +756,18 @@ describe("G5 the data wheel", () => {
     expect(k.state().note?.text).toMatch(/backing up/);
   });
   // it counts messages against a clock, so a busy computer can make it late: tried again before it counts as failed
-  it("a wheel kept turning can't hold a key back", { retry: 4 }, async () => {
+  it("a wheel kept turning can't hold a key back", async () => {
     const { u, s, k } = rig();
     const spin = setInterval(() => k.turn(1), 1);
     await wait(10);
+    const before = u.calls().length; // however many a fast machine has got through by now
     k.press(30);
     await wait(40);
     clearInterval(spin);
     const c = u.calls();
     const at = c.indexOf(DOWN + 30);
     expect(at).toBeGreaterThan(0);
-    expect(at).toBeLessThan(8); // behind at most the step in flight and the next
+    expect(at - before).toBeLessThanOrEqual(4); // behind at most the step in flight and the next, two calls each
     await settle(s, 120);
   });
   it("a knob kept moving goes to the back: it can't overtake a command sent before it, nor starve it", async () => {
