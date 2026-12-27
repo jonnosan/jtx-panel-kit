@@ -254,3 +254,24 @@ describe("a soft miss", () => {
     expect([s.status.phase, u.sent]).toEqual(["silent", [PING, 5, PING]]);
   });
 });
+
+describe("the page ends while a key is on its way down", () => {
+  it("a down that went out and isn't answered yet is let go at once, with taps and without, also after releaseAll; one still queued isn't sent", async () => {
+    for (const raw of [{ latchable: [1] }, TAP] as RawKeyRules[]) for (const all of [false, true]) {
+      const u = new Unit(), out: number[] = [];
+      const s = new Session(u, { message: Uint8Array.of(PING), match: (m) => (m[0] === PING ? true : undefined) }, 200);
+      const k = new Keys(s, { ...sender, upAtOnce: (c) => (out.push(c), true) }, keyRules(raw));
+      await s.run(async () => 0);
+      u.after = 40;
+      k.down(1, { latch: true });
+      while (!u.sent.includes(DOWN + 1)) await wait(1);
+      k.down(2);
+      if (all) k.releaseAll();
+      expect([k.releaseAtOnce(), out], `${!!raw.tap} ${all}`).toEqual([true, [1]]);
+      s.close();
+      k.dispose();
+      await wait(60);
+      expect(u.sent.includes(DOWN + 2)).toBe(false);
+    }
+  });
+});

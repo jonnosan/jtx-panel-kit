@@ -124,6 +124,8 @@ export class Keys {
   private going = new Set<number>();
   /** downs in the queue or running, by code: their up may still be owed */
   private downing = new Map<number, number>();
+  /** downs that went out and aren't answered yet: the unit may hold these keys already */
+  private sent = new Set<number>();
   /** how often `lost` has let go of everything */
   private losses = 0;
   /** how often `forget` has: a down or tap queued before it sends nothing */
@@ -217,6 +219,7 @@ export class Keys {
         if (latch && losses !== this.losses && !this.latched.has(code)) return;
         // with taps the key counts as down before it is sent: if the answer is missed, it may be, and its up is owed
         if (this.rules.tap) return void (await this.sureDown(x, code));
+        this.sent.add(code);
         try {
           await this.send.down(x, code);
         } catch (e) {
@@ -224,6 +227,8 @@ export class Keys {
           const { phase } = this.session.status;
           if (e instanceof NoAnswer && phase !== "unplugged" && phase !== "closed") this.owed.add(code);
           throw e;
+        } finally {
+          this.sent.delete(code);
         }
         this.owed.delete(code); // this press has an up of its own
         this.isDown.add(code);
@@ -284,7 +289,7 @@ export class Keys {
    *  its way (sent twice it does no harm). False if one couldn't be: that one stays owed, for a page that comes back. */
   releaseAtOnce(): boolean {
     let ok = true;
-    for (const c of new Set([...this.isDown, ...this.latched, ...this.owed])) {
+    for (const c of new Set([...this.isDown, ...this.latched, ...this.owed, ...this.sent])) {
       if (this.send.upAtOnce?.(c)) this.owed.delete(c);
       else (this.owed.add(c), (ok = false));
     }
