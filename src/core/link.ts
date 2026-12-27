@@ -1,0 +1,197 @@
+/** The unit a page works with just now: none, the demo unit, or a real one over MIDI. Connecting, following the ports, one tab at a time,
+ *  and letting everything go again, in the order that every page needs:
+ *
+ *  - only the owner's click asks the browser for MIDI, and what it says no with is told in words;
+ *  - nothing at all is sent until the unit is this tab's (guards.ts, `holdUnit`), and then only a ping until it has answered;
+ *  - what the device's code began (keys, polling) ends before the session does, and may still send its last messages;
+ *  - another tab may ask for the unit (`takeOver`): it gets it unless a long job runs here.
+ *
+ *  The device gives its session and what to do with it (`begin`); the page listens to `state`. */
+import { guardJobs, holdUnit } from "./guards.js";
+import type { Log } from "./log.js";
+import { MidiPorts, midiSupport, requestMidi, type MidiAccessLike } from "./midi.js";
+import { type Port, tap } from "./port.js";
+import type { Session } from "./session.js";
+import { keep } from "./store.js";
+import { later } from "./timer.js";
+import { Topics } from "./topics.js";
+
+export interface DemoPort extends Port {
+  start?(): void;
+}
+export interface LinkOptions {
+  /** the unit's name in this browser: one tab holds it at a time */
+  name: string;
+  log: Log;
+  /** the device's session over this port (its ping, time-out and refused codes) */
+  session(port: Port): Session;
+  /** the unit is this tab's: its keys and polling begin. Returns what ends them */
+  begin(session: Session): () => void;
+  /** just before it ends, while messages still go out: let go of keys, end what the unit does for the page */
+  end?(): void;
+  /** the storage key of the ports, if not the kit's own */
+  remember?: string;
+  /** seconds a message to the owner stays */
+  saySeconds?: number;
+}
+const NO_MIDI = { safari: "Safari has no Web MIDI. Use Chrome or Edge on a computer, or try the demo unit.", insecure: "Web MIDI needs the page over https.", "no-webmidi": "This browser has no Web MIDI. Use Chrome or Edge on a computer, or try the demo unit." } as const;
+/** Why this browser can't reach a unit over MIDI, in words, or null. */
+export const noMidi = (): string | null => {
+  const s = midiSupport();
+  return s.ok ? null : NO_MIDI[s.reason];
+};
+export const TAKEN = "Another tab of this page has taken the unit over.";
+
+export class Link {
+  mode: "none" | "demo" | "unit" = "none";
+  demo: DemoPort | null = null;
+  ports: MidiPorts | null = null;
+  session: Session | null = null;
+  /** for the owner; gone after a while */
+  message = "";
+  /** another tab holds the unit, and this one waits */
+  elsewhere = false;
+  private readonly topics = new Topics<"state">();
+  private offs: (() => void)[] = [];
+  private ends: (() => void) | null = null;
+  private letGo: (() => void) | null = null;
+  private quiet: (() => void) | null = null;
+  private turn = 0;
+  private ending = false;
+  private readonly askKey: string;
+  private readonly noKey: string;
+
+  constructor(private readonly o: LinkOptions, private readonly midi: () => Promise<MidiAccessLike> = requestMidi) {
+    this.askKey = `${o.name}:wanted`;
+    this.noKey = `${o.name}:wanted-no`;
+    globalThis.addEventListener?.("storage", (e) => this.heard(e as StorageEvent));
+  }
+  on(fn: () => void) {
+    return this.topics.on("state", fn);
+  }
+  tell() {
+    this.topics.tell("state");
+  }
+  say(text: string) {
+    this.message = text;
+    this.quiet?.();
+    this.quiet = text ? later(() => ((this.message = ""), (this.quiet = null), this.tell()), (this.o.saySeconds ?? 9) * 1000) : null;
+    this.tell();
+  }
+  /** The unit answers. */
+  get linked() {
+    return this.session?.status.phase === "ready";
+  }
+  /** It should answer and doesn't, or no port is there: the page shows what to try. */
+  get silent() {
+    if (this.mode === "none" || this.linked || this.elsewhere) return false;
+    return this.session?.status.phase !== "checking" || (!!this.ports && this.ports.link !== "open");
+  }
+  /** Which unit, connected or not. */
+  get words() {
+    const at = this.mode === "demo" ? "Demo unit" : (this.ports?.port.name ?? "");
+    if (this.mode === "none") return "Not connected";
+    if (this.elsewhere) return `${at}: in use by another tab`;
+    if (this.ports && this.ports.link !== "open") return this.ports.link === "unplugged" ? `${at}: unplugged` : "Choose the ports";
+    return this.linked ? at : this.session?.status.phase === "checking" ? `${at}, asking…` : `${at} does not answer`;
+  }
+
+  startDemo(unit: DemoPort) {
+    this.stop();
+    unit.start?.();
+    this.demo = unit;
+    this.mode = "demo";
+    this.wire(unit);
+  }
+  /** Only on the owner's click: the browser may ask for permission. Returns whether it got as far as the ports. */
+  async connect(): Promise<boolean> {
+    const no = noMidi(), turn = ++this.turn;
+    if (no) return this.say(no), false;
+    let access: MidiAccessLike;
+    try {
+      access = await this.midi();
+    } catch {
+      return this.say("The browser did not allow MIDI. Allow it for this page (the icon by the address) and try again."), false;
+    }
+    if (turn !== this.turn) return false; // the demo was started meanwhile, or it was clicked again
+    this.stop();
+    const ports = (this.ports = this.o.remember ? new MidiPorts(access, this.o.remember) : new MidiPorts(access));
+    this.mode = "unit";
+    this.wire(ports.port);
+    const s = this.session;
+    this.offs.push(
+      ports.watch((link, back) => {
+        if (link !== "open") s?.unplugged();
+        if (back) s?.recheck();
+        this.tell();
+      }),
+    );
+    if (ports.link === "open") s?.recheck();
+    else s?.unplugged();
+    this.tell();
+    return true;
+  }
+  private wire(port: Port) {
+    const s = (this.session = this.o.session(tap(port, (d, m) => this.o.log.add(d, m))));
+    this.offs.push(s.subscribe(() => this.tell()), guardJobs(s));
+    const begin = () => {
+      if (this.session !== s || this.ends) return;
+      this.elsewhere = false;
+      this.ends = this.o.begin(s);
+      this.tell();
+    };
+    // the demo is each tab's own
+    if (this.mode === "demo") begin();
+    else {
+      this.letGo = holdUnit(this.o.name, s.busy, { onHeld: begin });
+      const wait = later(() => {
+        if (this.session === s && !this.ends) (this.elsewhere = true), this.tell();
+      }, 600);
+      this.offs.push(wait);
+    }
+    this.tell();
+  }
+
+  // ---- another tab
+  /** Ask the tab that has the unit to let go. It is this tab's as soon as that one does. */
+  takeOver() {
+    if (this.elsewhere) keep(this.askKey, `${Date.now()} ${Math.random()}`);
+  }
+  private heard(e: StorageEvent) {
+    if (e.key === this.askKey && e.newValue && this.mode === "unit" && this.ends) {
+      const job = this.session?.busy.holds("job");
+      if (job) return void keep(this.noKey, `${Date.now()} ${job}`);
+      void this.disconnect().then(() => this.say(TAKEN));
+    } else if (e.key === this.noKey && e.newValue && this.elsewhere) this.say(`It didn't let go: ${e.newValue.replace(/^\d+ /, "")}. Wait until that has ended.`);
+  }
+
+  // ---- the end
+  /** Once, and only if something began. */
+  private finish() {
+    if (this.ends && !this.ending) this.o.end?.();
+    this.ending = true;
+  }
+  stop() {
+    this.turn++;
+    this.finish();
+    this.ends?.();
+    this.ends = null;
+    this.ending = false;
+    for (const off of this.offs.splice(0)) off();
+    this.session?.close();
+    this.demo?.close();
+    this.ports?.close();
+    this.letGo?.(); // last: whoever waits may begin now
+    this.letGo = this.session = this.demo = this.ports = null;
+    this.mode = "none";
+    this.elsewhere = false;
+    this.tell();
+  }
+  /** What is still on its way (keys let go) goes out first, for at most a second and a half. */
+  async disconnect() {
+    const s = this.session;
+    this.finish();
+    if (s && this.linked) await Promise.race([s.run(async () => 0), new Promise((r) => later(() => r(0), 1500))]).catch(() => undefined);
+    if (this.session === s) this.stop();
+  }
+}

@@ -10,8 +10,8 @@ export function Sending({ job, of, ready, label, send, stopMeans, none, running,
   ready: boolean;
   label: string;
   send(): void;
-  /** what stopping now would leave, in words */
-  stopMeans: (confirmed: number) => string;
+  /** what stopping now would leave, in words. Left out: it can't be stopped */
+  stopMeans?: (confirmed: number) => string;
   /** before it begins: how long it takes, what the unit will show */
   none: ComponentChildren;
   running: (confirmed: number, of: number) => string;
@@ -28,9 +28,9 @@ export function Sending({ job, of, ready, label, send, stopMeans, none, running,
     <>
       <div class="row">
         {(s.is === "none" || s.is === "running") && <button class="main" id="send" disabled={!ready || s.is === "running"} onClick={send}>{s.is === "running" ? "Sending…" : label}</button>}
-        {s.is === "running" && !job.stopping && <button id="stop" onClick={() => job.stop(null)}>Stop…</button>}
+        {s.is === "running" && stopMeans && !job.stopping && <button id="stop" onClick={() => job.stop(null)}>Stop…</button>}
       </div>
-      {s.is === "running" && job.stopping && (
+      {s.is === "running" && stopMeans && job.stopping && (
         <div class="warn" id="sure"><p>{stopMeans(s.confirmed)}</p>
           <div class="row"><button class="main" id="keep" onClick={() => job.stop(false)}>Keep going</button><button id="stop-sure" onClick={() => job.stop(true)}>Stop it</button></div></div>
       )}
