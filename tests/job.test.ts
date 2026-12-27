@@ -152,6 +152,24 @@ describe("one firmware on its way", () => {
     const run = j.run(async (w) => { for (let k = 1; k <= blocks; k++) w.progress?.(k, 10); return new Promise<Outcome>((r) => (end = r)); }, keepOnFrom);
     return { run, end: (o: Outcome) => end(o) };
   };
+  it("a short question goes out only while no other tab is sending, and keeps them out meanwhile", async () => {
+    const locks = tabs(), a = make({ locks }), b = make({ locks });
+    let asked = 0;
+    expect(await b.alone(async () => ++asked)).toEqual({ said: 1 });
+    const s = sending(a, 5);
+    await settle();
+    expect([await b.alone(async () => ++asked), asked]).toEqual([null, 1]);
+    s.end({ is: "done" });
+    await s.run;
+    let answer = () => {};
+    const asking = b.alone(() => new Promise<void>((r) => (answer = r)));
+    await a.run(async () => ({ is: "done" }));
+    expect(a.state).toMatchObject({ is: "failed", refused: "tab", written: false });
+    answer();
+    await asking;
+    await expect(b.alone(async () => { throw new Error("oops"); })).rejects.toThrow("oops");
+    expect(await b.alone(async () => ++asked)).toEqual({ said: 2 }); // it let go all the same
+  });
   it("while one tab sends, another sends nothing, doesn't call it broken, and can't clear the mark", async () => {
     const locks = tabs(), a = make({ locks }), s = sending(a, 5);
     await settle();

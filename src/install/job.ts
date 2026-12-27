@@ -149,6 +149,19 @@ export class SendJob {
     });
   }
 
+  /** A short question to a real unit before it is sent to (who is it?), with other tabs kept out: a connection that isn't one program's
+   *  alone (HID) would carry it into the middle of what another tab is sending. Null: another tab has the unit, or the browser can't say.
+   *  Ask for the device before, since its owner may leave the browser's list open for as long as they like. */
+  async alone<T>(ask: () => Promise<T>): Promise<{ said: T } | null> {
+    if (this.running || this.held) return null;
+    const free = this.real ? await this.take().catch(() => null) : () => undefined;
+    if (!free) return (void this.look(), null);
+    try {
+      return { said: await ask() };
+    } finally {
+      free();
+    }
+  }
   /** From now on it is a real unit (true) or the demo unit. */
   use(real: boolean) {
     if (this.running || this.held) return;
