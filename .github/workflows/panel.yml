@@ -3,11 +3,15 @@
 #     jobs:
 #       panel:
 #         uses: jonnosan/jtx-panel-kit/.github/workflows/panel.yml@COMMIT
+#         with: { walk: true }
 #         permissions: { contents: read, pages: write, id-token: write }
 #
 # main is served at the page's address, and the branch `next`, if there is one, at /next/ beside it. The live page is main's alone: whatever goes wrong
 # in `next` (it doesn't build, its tests fail, it hangs), main is published as it is, without /next/. A push to `next` publishes nothing by itself:
 # start the caller by hand on main (gh workflow run pages.yml). A pull request is built and tested, and never published.
+#
+# Nothing of `next` runs on the machine that builds the live page, nor on one that may publish: `live` and `next` are two machines, `join` puts their
+# files together without running any of them, and first holds the live page to the sum that `live` gave it.
 name: panel
 
 on:
@@ -25,9 +29,11 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  live:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      sum: ${{ steps.pack.outputs.sum }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,37 +51,97 @@ jobs:
           python3 -m venv --system-site-packages "$RUNNER_TEMP/py"
           "$RUNNER_TEMP/py/bin/pip" install --quiet playwright==1.66.1
           PATH="$RUNNER_TEMP/py/bin:$PATH" node node_modules/jtx-panel-kit/src/testing/checklist.mjs
-      # What is published is put aside first, so that nothing `next` does can reach it
-      - run: |
+      - id: pack
+        run: |
           test -s dist/index.html
           rm -rf dist/next
-          cp -R dist "$RUNNER_TEMP/site"
-      - id: next
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+          tar -cf "$RUNNER_TEMP/live.tar" -C dist .
+          echo "sum=$(sha256sum "$RUNNER_TEMP/live.tar" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: live
+          path: ${{ runner.temp }}/live.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # After `live`, so that nothing here can take its artifact's name first. No cache: what this branch puts in one, main would find.
+  next:
+    needs: live
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node }}
+      - id: build
         continue-on-error: true
         timeout-minutes: 15
         run: |
           git fetch --depth=1 origin next || { echo "no branch next"; exit 0; }
-          git worktree add "$RUNNER_TEMP/next" FETCH_HEAD
-          cd "$RUNNER_TEMP/next"
+          git checkout --quiet --detach FETCH_HEAD
           npm ci
           npm run typecheck
           npm test
           npm run build
           test -s dist/index.html
-          rm -rf dist/next dist/CNAME
-          mv dist "$RUNNER_TEMP/next-built"
+          tar -cf "$RUNNER_TEMP/next.tar" -C dist .
           echo "built=yes" >> "$GITHUB_OUTPUT"
-      - if: steps.next.outputs.built == 'yes'
-        run: cp -R "$RUNNER_TEMP/next-built" "$RUNNER_TEMP/site/next"
-      - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@v3
+      - if: steps.build.outputs.built == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: next
+          path: ${{ runner.temp }}/next.tar
+          retention-days: 1
+
+  join:
+    needs: [live, next]
+    # also when `next` failed or ran out of time; not when `live` did, or when somebody stopped it all
+    if: ${{ !cancelled() && needs.live.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: live
+          path: ${{ runner.temp }}/live
+      - continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: next
+          path: ${{ runner.temp }}/next
+      - name: the live page as it was built, and next beside it
+        env:
+          SUM: ${{ needs.live.outputs.sum }}
+        run: |
+          cd "$RUNNER_TEMP"
+          echo "$SUM  live/live.tar" | sha256sum -c -
+          mkdir -p site
+          tar -xf live/live.tar -C site
+          if test -s next/next.tar; then
+            mkdir beside
+            if tar -xf next/next.tar -C beside && test -s beside/index.html; then
+              rm -rf beside/next beside/CNAME
+              find beside -type l -delete
+              mv beside site/next
+            else
+              echo "next's files can't be read: published without it"
+            fi
+          fi
+          test -s site/index.html
+      - uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ runner.temp }}/site
 
   deploy:
-    needs: build
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: join
+    if: ${{ !cancelled() && needs.join.result == 'success' }}
     runs-on: ubuntu-latest
     # one at a time, and one that has begun is not cut off
     concurrency:

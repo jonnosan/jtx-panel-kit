@@ -11,6 +11,7 @@ import type { Report } from "../core/report.js";
 import type { UnitModel } from "../core/unit.js";
 import type { Installer, Way } from "../install/installer.js";
 import { BugReport } from "../view/Links.js";
+import { PortPicker } from "../view/PortPicker.js";
 
 const NAMES: Record<string, string> = { choose: "Is this for me?", risk: "What can go wrong", own: "What is stored in your unit", file: "The maker's file", find: "Update mode", send: "Install", check: "Did it take?" };
 const NOTES: Record<string, string> = { file: "checked", find: "found" };
@@ -25,20 +26,26 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
   /** the device's own steps (`Route.more`), by id: their name and what is in them */
   more?: Readonly<Record<string, { name: string; note?: string; view(): ComponentChildren }>>;
 }) {
+  f.tie(m.link); // before anything can be clicked; once
   useLive((again) => f.on(again), [f]);
   useLive((again) => m.on("state", again), [m]);
   const walk = f.walk, at = walk.at, { job, practice } = f, on = f.way === "on", cant = f.route.cant();
-  // the line above the tabs says why; nothing here may lead to a unit being switched off meanwhile
-  if (!practice && job.elsewhere && !job.running) return <><h1>Firmware</h1><p id="wait">The steps come back when that tab has finished.</p></>;
+  const midi = !!f.route.midi && !practice, silent = !!f.route.silent, my = midi && m.mode === "unit";
+  // the line above the tabs says why; nothing here may lead to a unit being switched off meanwhile, nor in practice: its steps say so too
+  if (job.elsewhere && !job.running) return <><h1>Firmware</h1><p id="wait"><b>Another tab of this page is writing to a unit. Leave its power on.</b> The steps come back when that tab has finished.</p></>;
+  if (job.warns && !job.running) return <><h1>Firmware</h1><p id="wait"><b>Leave the unit's power on.</b> The page was closed in the last part of an install.</p><button class="main" id="fw-warned" onClick={() => f.begin(f.way, false)}>Show what to do</button></>;
   const tick = (id: string, text: ComponentChildren) => <label class="check"><input id={id} type="checkbox" checked={walk.ticked(id)} disabled={f.busy} onChange={(e) => walk.tick(id, e.currentTarget.checked)} /> <span>{text}</span></label>;
-  const way = (id: Way, title: string, text: ComponentChildren) => <label class="opt"><input type="radio" name="way" id={`way-${id}`} checked={f.way === id} disabled={f.busy} onChange={() => f.begin(id)} /> <b>{title}</b> <Untested of={claims[id === "on" ? "install" : "back"]} /><span>{text}</span></label>;
+  const way = (id: Way, title: string, text: ComponentChildren) => <label class="opt"><input type="radio" name="way" id={`way-${id}`} checked={!f.asks && f.way === id} disabled={f.busy} onChange={() => f.begin(id)} /> <b>{title}</b> <Untested of={claims[id === "on" ? "install" : "back"]} /><span>{text}</span></label>;
   const list = (items: readonly ComponentChildren[]) => items.map((x, i) => <li key={i}>{x}</li>);
   const find = async () => {
-    if (!practice && m.mode !== "none" && !(await m.disconnect())) return; // what answers at the end must be the unit that was written
+    if (!practice && !midi && m.mode !== "none" && !(await m.disconnect())) return; // what answers at the end must be the unit that was written
     await f.find();
   };
+  /** the unit said nothing while it was written to: only its owner, or an answer, can say that it took */
+  const asked = job.unasked && <p id="fw-unasked">The unit said nothing while it was written to, so the page doesn't know yet whether it took. <button class="small" id="fw-starts" onClick={() => { f.ask(); void job.runs(); }}>The unit starts as it should</button></p>;
   const step: Record<string, () => ComponentChildren> = {
     choose: () => <>
+      {f.asks && <p class="unknown" id="fw-asks"><b>An install broke off, and this browser hasn't kept which of the two it was.</b> Say which one you want now. Either of them puts the unit right.</p>}
       {way("on", "Put our firmware on", w.on)}
       {way("off", "Go back to the original firmware", w.off)}
       {w.who}
@@ -55,29 +62,33 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
           <FilePick id="maker" accept={w.file.accept} main={!f.images} off={f.busy} take={(x) => void f.choose(x)}>Choose {w.file.name}</FilePick></>}
     </>,
     find: () => <>
-      {!practice && f.mustGo && <p class="unknown" id="must-go"><b>Switch the unit off now.</b> After an install that broke off, the page goes on when it has seen the unit go.</p>}
-      <ol>{list(w.find)}<li>Press the button here.{!practice && " The page only asks the unit who it is."}</li></ol>
-      <div class="row"><button id="fw-find" class={f.found ? "" : "main"} disabled={f.busy || !f.images || (!practice && !!cant)} onClick={() => void find()}>{practice ? "Find the pretend unit" : f.found ? "Look again" : `Find my ${device}`}</button></div>
+      {!practice && f.mustGo && <p class="unknown" id="must-go"><b>Switch the unit off now, and wait ten seconds.</b> An install broke off, and the unit may still hold a part of it. {f.route.whenGone ? "The page goes on when it has seen the unit go. It can't see that if it was off before the page was loaded: " : "The page can't see that by itself: "}<button class="small" id="fw-was-off" onClick={() => f.wasOff()}>It is off, or has been since</button></p>}
+      <ol>{list(w.find)}{midi && <li>Choose the MIDI ports that the unit is on, if the page doesn't show them below.</li>}<li>Press the button here.{!practice && (silent ? " Nothing is written yet." : " The page only asks the unit who it is.")}</li></ol>
+      {midi && (!my ? <div class="row"><button id="fw-midi" disabled={f.busy} onClick={() => void m.connect()}>Choose the MIDI ports</button></div>
+        : m.link.elsewhere ? <div class="row"><button id="fw-take" onClick={() => m.link.takeOver()}>Another tab has the unit: take it over</button></div>
+        : m.link.ports && <PortPicker ports={m.link.ports} locked={f.found ? "The page keeps these until the install is over, or you go back a step." : ""} />)}
+      <div class="row"><button id="fw-find" class={f.found ? "" : "main"} disabled={f.busy || !f.images || (!practice && !!cant) || (midi && !!m.link.cantStream)} onClick={() => void find()}>{practice ? "Find the pretend unit" : f.found ? "Look again" : `Find my ${device}`}</button></div>
       {practice && !f.found && <label class="check"><input id="fw-accident" type="checkbox" checked={f.pull} disabled={f.busy} onChange={(e) => { f.pull = e.currentTarget.checked; f.tell(); }} /> <span>Pull the pretend cable half-way through the install, to see what happens then</span></label>}
-      {f.found && <p id="fw-found" class="good">✓ {practice ? "The pretend unit is there" : `${device} found`}, in update mode. Nothing has been changed.</p>}
+      {f.found && <p id="fw-found" class="good">✓ {practice ? "The pretend unit is there, in update mode." : silent ? `The page is ready to send. It can't hear whether the ${device} is in its update mode: look at the unit itself.` : `${device} found, in update mode.`} Nothing has been changed.</p>}
     </>,
     send: () => <>
       <p><b>Don't touch the cable or the power until the unit has started again.</b></p>
       <Sending job={job} of={f.blocks} ready={!f.busy && f.found} label={on ? "Install our firmware" : "Install the original firmware"} send={() => void f.send()}
-        none={w.sending.none} running={w.sending.running} done={w.sending.done} {...(w.sending.stopMeans ? { stopMeans: w.sending.stopMeans } : {})} {...(w.sending.held ? { held: w.sending.held } : {})}
+        none={w.sending.none} running={w.sending.running} done={w.sending.done} {...(w.sending.stopMeans ? { stopMeans: w.sending.stopMeans } : {})} stuck={w.sending.stuck ?? <p><b>Leave the unit's power on, and its cable where it is.</b> It may go on by itself. If nothing has moved in ten more minutes, load this page again: it then says how to go on.</p>} {...(w.sending.held ? { held: w.sending.held } : {})}
         failed={(x) => (
           <div id="fw-failed">
             <p class="bad">{x.why}</p>
             {!x.written ? <><p>Nothing was changed by this attempt.</p>{!job.unhurt && <p><b>The install that broke off before still has to be finished:</b> the unit may not start until it is.</p>}</> : <>
-              <p>{x.confirmed >= f.blocks ? "Every block was confirmed, so the new firmware is probably complete; only the end failed." : `It stopped after ${x.confirmed} of ${f.blocks} blocks. The firmware that was there is gone, so the unit may not start until this is done again.`} <Untested of={claims.recovery} /></p>
-              <ol>{list(w.broken ?? [])}<li>{f.route.again} Then do the last two steps again: that starts from the beginning.</li></ol></>}
-            <button class="main" id="fw-again" onClick={() => f.again()}>Back to update mode</button>
+              <p>{x.confirmed >= f.blocks ? (silent ? "Everything was sent, so the new firmware may be complete. Look at what the unit does." : f.past ? "The new firmware may be complete all the same. Look at what the unit does." : "Every block was confirmed, so the new firmware is probably complete; only the end failed.") : `It stopped after ${x.confirmed} of ${f.blocks} blocks. The firmware that was there is gone, so the unit may not start until this is done again.`} <Untested of={claims.recovery} /></p>
+              <ol>{list(w.broken ?? [])}<li>{f.past ? "Go through the steps again. They say when to go back to update mode." : <>{f.route.again} Then do the last two steps again: that starts from the beginning.</>}</li></ol></>}
+            <button class="main" id="fw-again" onClick={() => f.again()}>{f.past ? "Start the steps again" : "Back to update mode"}</button>
           </div>
         )} />
     </>,
-    check: () => !on ? <div id="fw-back">{w.tookBack}</div> : <>
-      <ol>{list(w.took)}<li>Connect this page to it, and see what it says.</li></ol>
-      <div class="row"><button id="fw-connect" class={m.linked ? "" : "main"} onClick={() => (practice ? void m.demo() : void m.connect())}>{practice ? "Start the demo unit with our firmware on it" : `Connect my ${device}`}</button></div>
+    check: () => f.asks ? <><p>This browser hasn't kept which firmware was on its way. <b>If it was ours:</b></p><ol>{list(w.took)}</ol><p><b>If it was the original one:</b></p>{w.tookBack}</> : !on ? <><div id="fw-back">{w.tookBack}</div>{asked}</> : <>
+      <ol>{list(w.took)}<li>{my ? "Press the button here" : "Connect this page to it"}, and see what it says.</li></ol>
+      <div class="row"><button id="fw-connect" class={m.linked ? "" : "main"} onClick={() => (practice ? void m.demo() : my ? f.ask() : void m.connect())}>{practice ? "Start the demo unit with our firmware on it" : `${my ? "Ask" : "Connect"} my ${device}`}</button></div>
+      {asked}
       {m.mode === (practice ? "demo" : "unit") && m.linked && !m.stock && <p id="fw-answer" class="good" role="status">✓ Connected: {m.firmware} is on it. The panel is on the <a href="#play">Play</a> tab.</p>}
       {m.mode === (practice ? "demo" : "unit") && m.link.silent && <p id="fw-answer" class="bad" role="status">It doesn't answer. If the unit starts as usual, our firmware is not on it, or it isn't in the right mode: see the table below.</p>}
       <p><b>First use:</b> {w.first}</p>
@@ -91,15 +102,17 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
         <button id="fw-demo" aria-pressed={practice} disabled={f.busy} onClick={() => f.begin(f.way, true)}>Practise on a pretend one</button>
       </div>
       {cant && <p class="unknown" id="no-usb"><b>{cant}</b> You can practise here.</p>}
+      {!practice && job.unasked && job.state.is === "none" && <p class="unknown" id="unasked-here"><b>The last install was sent to the end, but the unit hasn't answered this page since.</b> Connect it, and see what it says. If it doesn't start, do these steps again. <button class="small" id="unasked-ok" onClick={() => void job.runs()}>It starts as it should</button></p>}
       {!practice && job.broke && job.state.is === "none" && <p class="unknown" id="hurt-here"><b>An install broke off on this computer, and hasn't been finished since.</b> Do these steps again: that finishes it, whichever of the two you choose.</p>}
       <Steps steps={walk.steps.map((s) => ({ id: s.id, name: more[s.id]?.name ?? NAMES[s.id] ?? s.id, note: s.id === "choose" ? (on ? "put ours on" : "go back") : (more[s.id]?.note ?? NOTES[s.id] ?? "done") }))} at={at} busy={f.busy} missing={walk.missing(at)[0] ?? ""} go={(id) => f.go(id)} next={() => f.next()}>
         {(more[at]?.view ?? step[at])?.()}
         {f.said && <p id="fw-said" class={f.said.bad ? "bad" : "good"} role={f.said.bad ? "alert" : "status"}>{f.said.text}</p>}
       </Steps>
-      <h2>Nothing happens?</h2>
+      {/* what helps there is often to switch the unit off: not while it may be writing */}
+      {!job.running && !job.held && <><h2>Nothing happens?</h2>
       <table id="troubles"><thead><tr><th>What you see</th><th>Try</th></tr></thead><tbody>
         {w.troubles.map(([see, attempt], i) => <tr key={i}><td>{see}</td><td>{attempt}</td></tr>)}
-      </tbody></table>
+      </tbody></table></>}
       <p>Something else? <BugReport about={report} />, with what the page said and what the unit shows. Everything we change is in <a href={source} target="_blank" rel="noopener noreferrer">the firmware's source</a>.</p>
     </>
   );

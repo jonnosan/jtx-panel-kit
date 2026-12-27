@@ -90,7 +90,9 @@ export class SendJob {
 
   // ---- what is remembered
   private get mark(): Mark | null {
-    if (!this.real) return this.demo;
+    return this.real ? this.realMark : this.demo;
+  }
+  private get realMark(): Mark | null {
     const k = kept(this.key);
     if (k === "written" || k === "last" || k === "sent") return k;
     return k !== null ? "written" : this.stored ? null : this.memory;
@@ -110,6 +112,10 @@ export class SendJob {
   get broke() {
     return this.mark === "written" && !this.held && !this.running && (!this.real || (this.looked && !this.elsewhere));
   }
+  /** While this tab is on the demo unit: a real unit was left in the last part of an install, so its power must stay on. `use(true)` shows it (`held`) */
+  get warns() {
+    return !this.real && this.looked && !this.elsewhere && this.realMark === "last";
+  }
   /** Everything went to a unit that says nothing by itself: ask it. */
   get unasked() {
     return this.mark === "sent";
@@ -127,7 +133,7 @@ export class SendJob {
       /* no answer: taken as nobody */
     }
     if (turn !== this.looks) return; // a later look knows better
-    if (this.running || this.letGo) there = false; // it is this tab's own
+    if (this.letGo || (this.real && this.running)) there = false; // it is this tab's own
     this.elsewhere = there;
     this.looked = true;
     this.again?.(); // one wait at a time, however often others make it look

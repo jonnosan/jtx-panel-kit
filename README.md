@@ -48,7 +48,8 @@ To work on the kit and a panel at once: `node tools/fleet.mjs --link DIR` puts t
     npm run dev            # the example, at http://localhost:5173
     npm run typecheck && npm test
     npm run walk           # builds the example and walks it; -- --shots FOLDER for pictures, -- --only C22 to see one row at the end
-    npm run parts          # what only a browser can test and the example doesn't have: other kinds of control, a question, dragging
+    npm run parts          # what only a browser can test and the example doesn't have: other kinds of control, a question, dragging, and the
+                           # installer's other roads (tests/routes.ts): SysEx over the page's own connection, a unit that rewrites its update mode
 
 ## The panels on it
 
@@ -56,8 +57,9 @@ To work on the kit and a panel at once: `node tools/fleet.mjs --link DIR` puts t
     node tools/fleet.mjs --test [PANEL|DIR]    # typecheck, tests and build of each with this clone of the kit, in temporary clones; --walk for the walk too
     node tools/fleet.mjs --pin COMMIT DIR      # raises a pin: git+https in package.json and package-lock.json, and the workflow
 
-`.github/workflows/panel.yml` is every panel's build and publishing: `main` at its address, a branch `next` at `/next/`. A `next` that is broken never
-stops the live page.
+`.github/workflows/panel.yml` is every panel's build and publishing: `main` at its address, a branch `next` at `/next/`. The two are built on
+two machines, and a third puts them together: nothing in `next` can stop the live page, or change it. With `walk: true`, as new panels have it, the page is also
+walked in Chrome there, and nothing is published while a row fails, so none of the example's texts goes public by accident.
 
 ## The parts
 
@@ -82,7 +84,7 @@ tried on a real unit, and when, is in each page's own table of claims.
     const log = new Log(describe, 2048);                        // describe: this device's messages in words (poll, group, hidden)
     const ports = new MidiPorts(await requestMidi()); // remembers the owner's ports by itself; only on the owner's click; or a Simulator for the demo unit
     const session = new Session(tap(ports.port, log.add), ping, timeoutMs, undefined, { refused, heard: (build) => ... });   // the ping's answer
-    ports.watch((link, back) => { if (link !== "open") session.unplugged(); if (back) session.recheck(); });
+    ports.watch((link, back, another) => { if (link !== "open") session.unplugged(); if (back) session.recheck(another); });   // another: what waited is never sent to it
     const keys = new Keys(session, { down, up, upAtOnce }, keyRules(panel.rules));   // held keys, latch, wheel
     new Poller(session, reads, { gapMs, retryMs, paused });
     holdUnit("device-unit", session.busy);  guardJobs(session);  // one tab at a time; long jobs keep the screen awake
@@ -128,11 +130,19 @@ tried on a real unit, and when, is in each page's own table of claims.
 |---|---|---|
 | S1 | Values a gap apart | `new Pacer({ gapMs, send, failed })`: `set(control, value)`, the first at once, then the newest of each, each in its place; `clear(which)`, `idle()`. `sendPaced` for a list inside a job. It doesn't know the session: ask `busy.holds("controls")` before `set`, wait for `idle()` before a job, `clear()` when the unit or the program goes |
 | S2 | A question in the page | `if (!(await asking.ask({ lines, yes, no }))) return;` and `<Question asking={asking} />` once. The safe answer comes first and has the focus; Escape, and the browser closing it, are no. Time has passed when it is answered: look again whether it is still the same unit |
-| S3 | A port that comes back in the middle of a job, or is changed | the job's next request fails with `PortBack` (a `NoAnswer`) and nothing goes out but the ping before the next job. `{ goesOn: true }` in `run` or `job`: the session pings, then the job goes on (the request that was under way is still lost: the job sees a `NoAnswer` and asks again). A job that sends the ping itself and is answered may go on too, to tidy up. A job that also sends by `port.send` asks `session.line(x).check()` before each message. `SendJob` over `MidiPorts.stream()` is no job of the session and keeps its own rule: it ends at the first break |
+| S3 | A port that comes back in the middle of a job, or is changed | the job's next request fails with `PortBack` (a `NoAnswer`) and nothing goes out but the ping before the next job. What only waited fails too where another port was chosen (I4). `{ goesOn: true }` in `run` or `job`: the session pings, then the job goes on (the request that was under way is still lost: the job sees a `NoAnswer` and asks again). A job that sends the ping itself and is answered may go on too, to tidy up. A job that also sends by `port.send` asks `session.line(x).check()` before each message. `SendJob` over `MidiPorts.stream()` is no job of the session and keeps its own rule: it ends at the first break |
 | S4 | Ports not changed under a job, and keys let go before | `ports.guard((side, id) => ...)`: told before the change, false refuses. `Link` does it by itself: it refuses while a long job runs and says so, and calls the page's `leave` for the unit that is left |
 | S5 | The ping's answer | `session.answer`, there before "ready" is told and null again when the unit goes; the option `heard(answer)` is told both ways |
 | S6 | Controls the page draws itself | `drag(e, from, to, hold)`, `stepOf(key)` (`view/hands`), `<FilePick>` |
 | S7 | Files of the repo at fixed addresses | `panel(import.meta.url, { files: { "dsp/": "./dsp/*.syx" } })`, no copy in `public/`; the dev server has them too; nothing found stops the build |
+
+| ID | Part that keeps the page and an install out of each other's way (28 Dec 2026) | How |
+|---|---|---|
+| I1 | Nothing takes the unit away while it is written to | `link.hold(why, { powerOn })`: until it ends no connecting, no demo unit, no other port, no `disconnect()`, no other tab. `install/installer` asks for it from the search for the unit to the end, on every road, also while another tab writes. `startPanel` and `app/Firmware` tie the two together; a page with a frame of its own calls `installer.tie(link)`. With `powerOn`, `Trouble` keeps its causes to itself |
+| I2 | A firmware over the page's own MIDI connection | `Route.midi: true`, `open: async () => link.stream()`. From the step `find` on `link.hush` keeps the unit quiet: no ping, no reading, no key, only the stream, until its owner asks it at the end (`installer.ask()`), or has switched it off after a break |
+| I3 | What a page finds when it is loaded | in the last part (`keepOnFrom`): the step that says to leave the power on, the way it was going. After a break: `mustGo`, a power cycle first, seen by the page or said by its owner (`wasOff()`); a card or a chip needs none, `powerCycle: false`. If nobody knows which way it was going, the first step asks. Sent whole to a unit that says nothing: "hasn't answered since", until it does |
+| I4 | Another port, chosen by the owner | `ports.watch((link, back, another) => ...)`, `session.recheck(another)`: what waited fails with `PortBack` and never reaches the other unit. The same port gone and back: what waited failed when it went. `Link` does it; a page that wires its own session must pass `another` on |
+| I5 | The maker's bytes in a recipe | `build/recipe.mjs` also counts pieces of 8 bytes, prints the share and stops above 5%. `--makers-bytes 8%` lets so many through, knowingly |
 
 | ID | Left, or found on the way |
 |---|---|

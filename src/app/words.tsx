@@ -85,6 +85,9 @@ export interface InstallWords {
     done: Text;
     /** what stopping now would leave. Left out: it can't be stopped */
     stopMeans?(confirmed: number): string;
+    /** when nothing has moved for two minutes: what the unit shows if it still works, and what if not. Left out: leave it on, wait ten minutes, then
+     *  load the page again */
+    stuck?: Text;
     /** for a unit whose power must stay on after some failures (`keepOnFrom`): what to wait and look for */
     held?: { why: Text; well: string; else: string };
   };

@@ -14,6 +14,9 @@ permissions:
 jobs:
   panel:
     uses: jonnosan/jtx-panel-kit/.github/workflows/panel.yml@KIT_COMMIT
+    # The whole page is walked in Chrome too, as `npm run walk` does. Nothing is published while a row fails: so none of the example's texts goes public (C25)
+    with:
+      walk: true
     permissions:
       contents: read
       pages: write

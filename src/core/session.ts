@@ -8,6 +8,7 @@
  *  - `goesOn`: the job may go on by itself (reading what is the same whenever it is read). The session pings first, then sends
  *    what the job asked;
  *  - the job sends the session's own ping and it is answered: it has looked who is there, and may tidy up or go on.
+ *  What only waited when the owner chose another port fails too (`recheck(true)`): it was meant for the unit that was left.
  *  A job that also sends by itself (`port.send`) must ask `line()` before each message. What goes out beside the session, as a
  *  firmware does (`MidiPorts.stream`), isn't touched by any of this: that stream ends at the first break and doesn't come back.
  *
@@ -174,6 +175,7 @@ export class Session<A = unknown> {
   }
   /** While a reason holds polls, polling and `held` jobs wait; with `ownOnly`, all but a long job's own work. */
   private mayRun(j: Job, polls: boolean) {
+    if (this.busy.holds("all")) return !!j.own && this.owners.has(j.own);
     if (!polls) return true;
     return this.o.ownOnly ? !!j.own && this.owners.has(j.own) : !j.low && !j.held;
   }
@@ -182,7 +184,7 @@ export class Session<A = unknown> {
     if (this.running) return;
     this.running = true;
     for (;;) {
-      const polls = !!this.busy.holds("polls");
+      const polls = !!this.busy.holds("polls") || !!this.busy.holds("all");
       let i = this.queue.findIndex((j) => (polls ? this.mayRun(j, true) : !j.low));
       if (i < 0 && !polls) i = 0;
       const job = i < 0 ? undefined : this.queue.splice(i, 1)[0];
@@ -277,11 +279,19 @@ export class Session<A = unknown> {
     this.set({ phase: "unplugged" });
   }
   /** The same port is back, or the owner chose another: nothing but a ping until the unit answers, and a job that is running goes
-   *  no further (`goesOn` and the top of this file). */
-  recheck() {
+   *  no further (`goesOn` and the top of this file).
+   *
+   *  `another`: the owner chose another port (`MidiPorts.watch` says so). What still waited was asked of the unit that was left, so it fails and is
+   *  never sent to this one. When the same port comes back nothing waits any more: that failed when the port went (`unplugged`), and what
+   *  is asked meanwhile fails at once. Called by a page that only wants the unit asked again, what waits goes out after the ping. */
+  recheck(another = false) {
     if (this.status.phase === "closed") return;
     this.doubtful = true;
     this.breaks++;
+    if (another) {
+      for (const j of this.queue.splice(0)) j.fail(new PortBack());
+      this.abort?.(new PortBack()); // what is on its way was asked of the other unit: no answer of this one may be taken for it
+    }
     this.hear(null);
     this.set({ phase: "checking" });
   }

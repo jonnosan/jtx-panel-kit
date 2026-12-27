@@ -117,7 +117,7 @@ export class MidiPorts {
   private input: MidiInputLike | null = null;
   private output: MidiOutputLike | null = null;
   private ears = new Set<(m: Uint8Array) => void>();
-  private watchers = new Set<(link: Link, back: boolean) => void>();
+  private watchers = new Set<(link: Link, back: boolean, another: boolean) => void>();
   private listWatchers = new Set<() => void>();
   private guards = new Set<(side: Side, id: string | null) => boolean | void>();
   /** a remembered name whose port isn't there yet */
@@ -126,6 +126,8 @@ export class MidiPorts {
   private twin: Record<Side, boolean> = { input: false, output: false };
   /** the choice `follow` is working on: a port that opens late must not undo a later choice */
   private turn = 0;
+  /** the owner chose another port than the one that was there, and the link isn't open on it yet */
+  private anew = false;
   /** counts every change of the link */
   private epoch = 0;
   private readonly re = new MidiReassembler((m) => tellAll(this.ears, m));
@@ -195,6 +197,7 @@ export class MidiPorts {
   choose(side: Side, id: string | null): Promise<void> {
     this.refused = [...this.guards].some((g) => g(side, id) === false);
     if (this.refused) return Promise.resolve();
+    if (id !== this.chosen[side]?.id) this.anew = true;
     this.chosen[side] = id === null ? null : (this.ports(side).find((p) => p.id === id) ?? null);
     this.wanted[side] = null;
     this.twin[side] = false;
@@ -203,8 +206,9 @@ export class MidiPorts {
     return this.follow(true);
   }
   /** Told on every change of the link; `back` when the same port has returned or the owner chose another, so the unit must
-   *  be asked again before anything is sent. */
-  watch(fn: (link: Link, back: boolean) => void) {
+   *  be asked again before anything is sent. `another`: it is the owner's new choice, so another unit may be there:
+   *  `session.recheck(another)` */
+  watch(fn: (link: Link, back: boolean, another: boolean) => void) {
     this.watchers.add(fn);
     return () => void this.watchers.delete(fn);
   }
@@ -253,7 +257,9 @@ export class MidiPorts {
     const changed = link !== this.link || (back && link === "open");
     this.link = link;
     if (changed) this.epoch++;
-    if (changed) tellAll(this.watchers, link, back && link === "open");
+    const another = this.anew && link === "open";
+    if (another) this.anew = false;
+    if (changed) tellAll(this.watchers, link, back && link === "open", another);
   }
   /** The port as it is now, for a stream that must arrive whole: `lost` says why it no longer is this one connection (unplugged, also
    *  if it came back, or chosen anew), and `send` throws then. The ordinary `port` only counts what it couldn't send. */

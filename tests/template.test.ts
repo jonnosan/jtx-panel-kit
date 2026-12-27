@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { makeRecipe } from "../src/build/recipe.mjs";
+import { allowedIn, makeRecipe, makersShare, shareWords } from "../src/build/recipe.mjs";
 import { Hands } from "../src/core/hands.js";
 import { HeldNotes } from "../src/core/notes.js";
 import { sha256 } from "../src/files/bytes.js";
@@ -55,6 +55,35 @@ describe("a recipe from two files", () => {
     const ours = new Uint8Array(4100);
     ours.set(maker), ours.set(maker.subarray(500, 600), 4000);
     expect(() => makeRecipe(maker, ours, "1.0")).toThrow("the maker's own");
+  });
+  const noise = (length: number, seed: number) => { let s = seed; return Uint8Array.from({ length }, () => (s = (Math.imul(s, 1103515245) + 12345) >>> 0) >>> 24); };
+  const big = noise(65536, 7), added = (more: Uint8Array) => { const all = new Uint8Array(big.length + more.length); all.set(big), all.set(more, big.length); return all; };
+  it("stops at the maker's code that was moved and patched all over, and says how much there is", () => {
+    for (const every of [20, 12, 9]) expect(() => makeRecipe(big, added(big.slice(100, 32868).map((b, i) => (i % every === every - 1 ? b ^ 0x55 : b))), "1"), String(every)).toThrow(/of the 32768 bytes in this recipe \(\d\d\.\d%\).*maker's code, moved.*Nothing was written/);
+    const few = noise(4000, 99); // our own, with a tenth of it the maker's
+    few.set(big.subarray(500, 520), 100), few.set(big.subarray(900, 910), 300);
+    expect(makersShare(big, makeRecipe(big, added(few), "1"))).toMatchObject({ bytes: 30, of: 4000 }); // an accident of so little is let through
+    for (let i = 0; i < 20; i++) few.set(big.subarray(1000 + i * 40, 1020 + i * 40), 1000 + i * 50);
+    expect(() => makeRecipe(big, added(few), "1")).toThrow("430 of the 4000 bytes");
+    // in place too, over other code of the maker's
+    const moved = big.slice();
+    moved.set(big.subarray(100, 1100).map((b, i) => (i % 16 ? b : b ^ 1)), 30000);
+    expect(() => makeRecipe(big, moved, "1")).toThrow("maker's code, moved");
+  });
+  it("lets more through only where it is told to, in words that say what it means, and never a long run", () => {
+    const some = noise(1000, 5);
+    for (let i = 0; i < 5; i++) some.set(big.subarray(i * 100, i * 100 + 20), i * 100);
+    const ours = added(some), allowed = allowedIn(["--makers-bytes", "12%"]);
+    expect(allowed).toEqual({ makersBytes: 0.12 });
+    expect(() => makeRecipe(big, ours, "1", { makersBytes: 0.08 })).toThrow("100 of the 1000 bytes");
+    const r = makeRecipe(big, ours, "1", allowed);
+    expect(shareWords(big, r, allowed)).toBe("100 of its 1000 bytes (10.0%) stand in the maker's file too, most of them in the piece at 65536.\nYou allowed up to 12.0%: whatever of that is the maker's own code goes public with this recipe.");
+    some.set(big.subarray(0, 24), 0);
+    expect(() => makeRecipe(big, added(some), "1", { makersBytes: 0.9 })).toThrow("24 bytes in a row");
+    for (const bad of [["--makers-bytes"], ["--makers-bytes", "8"], ["--makers-bytes", "x%"]]) expect(() => allowedIn(bad)).toThrow("like 8%");
+    expect(() => makeRecipe(big, ours, "1", { makersBytes: 8 })).toThrow("a share between");
+    // filling is nobody's, and what is copied from the owner's file isn't in the recipe
+    expect(makersShare(new Uint8Array(100), { version: "1", stock: "", result: "", edits: [{ at: 0, now: "00".repeat(50) }], append: { padTo: 100, pieces: [{ from: 0, length: 40, was: { at: 0, length: 40, sha256: "" } }] } })).toMatchObject({ bytes: 0, of: 50 });
   });
 });
 

@@ -1,0 +1,419 @@
+/** The installer on every kind of route, beside a Link that another part of the page works with: what may touch the unit meanwhile, and what a reload, another
+ *  tab or a browser that keeps nothing leaves of an install. */
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Link } from "../src/core/link.js";
+import { Log } from "../src/core/log.js";
+import { Poller } from "../src/core/poller.js";
+import { PortBack, Session } from "../src/core/session.js";
+import { Installer, type Route, type Way } from "../src/install/installer.js";
+import { openUsb, type UsbDeviceLike } from "../src/install/wire.js";
+import { FakeMidi } from "../src/testing/fakemidi.js";
+import { lastPartRoute, message, PARTS, sysexRoute } from "./routes.js";
+
+const store = new Map<string, string>(), tabs = new Set<(e: unknown) => void>();
+const g = globalThis as unknown as Record<string, unknown>, was: Record<string, PropertyDescriptor | undefined> = {};
+const put = (k: string, value: unknown) => ((was[k] ??= Object.getOwnPropertyDescriptor(g, k)), Object.defineProperty(g, k, { configurable: true, value }));
+// a browser tells the other tabs only, and a moment later. Here they are all on one page: this tab hears its own word too, which must do no harm
+const tellTabs = (k: string, v: string | null) => void setTimeout(() => { for (const t of [...tabs]) t({ key: k, newValue: v }); }, 2);
+const storage = { getItem: (k: string) => store.get(k) ?? null, removeItem: (k: string) => { if (store.delete(k)) tellTabs(k, null); }, setItem: (k: string, v: string) => { store.set(k, v); tellTabs(k, v); } };
+beforeEach(() => {
+  store.clear(), tabs.clear();
+  put("localStorage", storage);
+  put("addEventListener", (t: string, f: (e: unknown) => void) => void (t === "storage" && tabs.add(f)));
+  put("isSecureContext", true);
+  Object.defineProperty(navigator, "requestMIDIAccess", { configurable: true, value: async () => null });
+});
+const open: (() => void)[] = [], made: Installer<any>[] = [];
+afterEach(async () => {
+  for (const f of made.splice(0)) await until(() => !f.job.running, 5000).catch(() => undefined); // a test that failed leaves nothing running for the next one
+  for (const end of open.splice(0)) end();
+  for (const [k, d] of Object.entries(was)) (d ? Object.defineProperty(g, k, d) : delete g[k]), delete was[k];
+});
+const wait = (ms = 10) => new Promise((r) => setTimeout(r, ms));
+const until = async (ok: () => unknown, ms = 3000) => { for (const end = Date.now() + ms; !ok(); await wait(3)) if (Date.now() > end) throw new Error(`waited for: ${ok}`); };
+
+const PING = [0xf0, 1, 0xf7], READ = [0xf0, 4, 0xf7];
+let n = 0;
+/** A page on a unit that answers a ping and is read all the time, and a second unit that nobody has chosen. */
+function page(name = `page${n++}`, midi = new FakeMidi()) {
+  for (const id of ["a", "b"]) {
+    if (midi.outs.has(id)) continue;
+    midi.plug(id, `Unit ${id}`);
+    const out = midi.outs.get(id)!, real = out.send.bind(out);
+    out.send = (d, at) => (real(d, at), void queueMicrotask(() => (d[1] === 1 || d[1] === 4) && midi.ins.get(id)?.feed([0xf0, (d[1] ?? 0) + 1, 0xf7])));
+  }
+  const log = new Log(() => ({ text: "x" }));
+  const link = new Link({
+    name, log, session: (p) => new Session(p, { message: Uint8Array.from(PING), match: (m) => (m[1] === 2 ? 1 : undefined) }, 40),
+    begin: (s) => { const p = new Poller(s, [{ every: 1, job: (x) => x(Uint8Array.from(READ), (m) => (m[1] === 5 ? 1 : undefined)) }], { gapMs: 2, retryMs: 20, paused: () => false }); return () => p.stop(); },
+  }, async () => midi);
+  open.push(() => link.stop());
+  const heard = (id = "a") => midi.outs.get(id)!.got.map((x) => x.d);
+  const connect = async (id = "a") => { await link.connect(); await link.ports!.choose("input", id); await link.ports!.choose("output", id); await until(() => link.linked || link.hushed); };
+  return { link, log, midi, heard, connect };
+}
+async function installer<U>(route: Route<U>, link?: Link) {
+  const f = new Installer(route);
+  made.push(f);
+  if (link) f.tie(link);
+  await f.job.ready;
+  return f;
+}
+const file = new Blob([Uint8Array.of(1)]);
+async function toFind(f: Installer<any>, way: Way = "on", practice = false) {
+  f.begin(way, practice);
+  f.next(), f.walk.tick("risk", true), f.next(), f.walk.tick("own", true), f.next();
+  await f.choose(practice ? null : file);
+  f.next();
+  expect(f.walk.at).toBe("find");
+}
+const toSend = async (f: Installer<any>, way: Way = "on", practice = false) => { await toFind(f, way, practice), await f.find(), expect([f.found, f.said]).toEqual([true, null]), f.next(), expect(f.walk.at).toBe("send"); };
+const demo = () => ({ name: "demo", send: () => undefined, listen: () => () => undefined, close: () => undefined });
+const sysex = Array.from({ length: PARTS }, (_, i) => [...message(i, (i * 5 + 1) & 127)]);
+
+describe("a firmware over the page's own MIDI connection", () => {
+  it("goes out whole, and alone: no ping, no reading and no key in between, from the step where the unit is in its update mode until it is asked", async () => {
+    const { link, log, heard, connect } = page(), f = await installer(sysexRoute(() => link), link);
+    await connect();
+    await until(() => heard().length > 6);
+    await toFind(f);
+    await wait(20);
+    const from = heard().length;
+    link.session!.port.send(Uint8Array.of(0x90, 60, 100)); // a page's own key
+    const waits = link.session!.run((x) => x(Uint8Array.of(0xf0, 9, 0xf7), () => 1)).catch((e: unknown) => e);
+    await wait(30);
+    expect([link.linked, link.words, link.silent]).toEqual([false, "Unit a: kept quiet", false]);
+    await f.find(), f.next(), await f.send();
+    expect(f.job.state.is).toBe("done");
+    await wait(30);
+    expect(heard().slice(from)).toEqual(sysex);
+    expect(log.entries.filter((e) => e.dir === "out").length).toBeGreaterThanOrEqual(PARTS);
+    f.next();
+    await wait(30);
+    expect([f.walk.at, heard().length, f.job.unasked, link.holds]).toEqual(["check", from + PARTS, true, null]);
+    f.ask();
+    await until(() => link.linked);
+    expect(heard()[from + PARTS]).toEqual(PING); // the unit may have started anew: who is there comes first
+    await waits;
+  });
+  it("is not cut off by anything on the page, nor by another tab", async () => {
+    const name = `page${n++}`, a = page(name), b = page(name, a.midi), f = await installer(sysexRoute(() => a.link, { waitMs: 60 }), a.link);
+    await a.connect();
+    void b.link.connect().then(async () => { await b.link.ports!.choose("input", "a"); await b.link.ports!.choose("output", "a"); });
+    await until(() => b.link.elsewhere);
+    await toSend(f);
+    const from = a.heard().length, go = f.send();
+    await wait(25);
+    expect([a.link.holds, a.link.powerOn]).toEqual(["a firmware is being written", "a firmware is being written"]);
+    await a.link.ports!.choose("output", "b");
+    b.link.takeOver();
+    await until(() => b.link.message);
+    expect([await a.link.disconnect(), await a.link.connect(), a.link.startDemo(demo()), a.link.ports!.refused, a.link.mode]).toEqual([false, false, false, true, "unit"]);
+    expect([a.link.message, b.link.message]).toEqual([expect.stringContaining("Not now: a firmware is being written"), expect.stringContaining("It didn't let go: a firmware is being written")]);
+    await go;
+    expect([f.job.state.is, a.heard().slice(from), a.heard("b")]).toEqual(["done", sysex, []]);
+    f.next(), f.ask();
+    expect([await a.link.disconnect(), a.link.mode]).toEqual([true, "none"]);
+  });
+  it("the unit is held as soon as it is looked for, and let go of by a step back", async () => {
+    const { link, connect } = page(), f = await installer(sysexRoute(() => link), link);
+    await connect();
+    await toFind(f);
+    expect(link.holds).toBe(null); // the ports can still be chosen
+    await f.find();
+    expect([f.found, link.holds, link.powerOn]).toEqual([true, expect.stringContaining("the Firmware tab keeps the unit"), null]);
+    f.go("file");
+    expect([f.found, link.holds, link.hushed]).toEqual([false, null, null]);
+    await until(() => link.linked);
+  });
+  it("without ports, or with another tab on the unit, it says so and nothing is found", async () => {
+    const name = `page${n++}`, a = page(name), b = page(name, a.midi), f = await installer(sysexRoute(() => b.link), b.link);
+    await toFind(f);
+    await f.find();
+    expect([f.found, f.said?.text]).toEqual([false, "Choose the MIDI ports of the unit first."]);
+    await a.connect();
+    await b.link.connect(), await b.link.ports!.choose("input", "a"), await b.link.ports!.choose("output", "a");
+    await until(() => b.link.elsewhere);
+    await f.find();
+    expect([f.found, f.said?.text]).toEqual([false, expect.stringContaining("Another tab")]);
+  });
+  it("not while the page's own long job has the unit", async () => {
+    const { link, connect } = page(), f = await installer(sysexRoute(() => link), link);
+    await connect();
+    let end: () => void = () => undefined;
+    const job = link.session!.job("copying the sounds", () => new Promise<void>((r) => (end = r)));
+    await toFind(f), await f.find();
+    expect([f.found, f.said?.text]).toEqual([false, expect.stringContaining("Not now: copying the sounds")]);
+    end(), await job;
+    await f.find();
+    expect(f.found).toBe(true);
+  });
+  it("a port that goes after the unit was found is said; one that goes in the last part leaves its power on", async () => {
+    const { link, midi, connect } = page(), f = await installer(sysexRoute(() => link, { lastMs: 60 }), link);
+    await connect(), await toSend(f);
+    const u = [midi.ins.get("a")!, midi.outs.get("a")!] as const;
+    const unplug = () => midi.unplug("a"), plug = async () => { midi.ins.set("a", u[0]), midi.outs.set("a", u[1]), midi.ears.forEach((e) => e({})); await wait(); };
+    unplug(), await wait();
+    expect([f.found, f.walk.at, f.said?.bad, link.holds]).toEqual([false, "find", true, null]);
+    await plug();
+    await f.find(), f.next();
+    const go = f.send();
+    await until(() => f.job.state.is === "running" && f.job.state.confirmed === PARTS);
+    unplug();
+    await go;
+    expect([f.job.held, link.powerOn, store.get("sysex-unit:half-written")]).toEqual([true, expect.stringContaining("power must stay on"), "last"]);
+    await plug();
+    const quiet = u[1].got.length;
+    f.job.release(false);
+    expect([f.mustGo, link.hushed]).toEqual([true, expect.stringContaining("switched off first")]);
+    await wait(40);
+    expect(u[1].got.length).toBe(quiet); // half a firmware in it: not a ping before it was off
+  });
+  it("after a reload the page connects, but says nothing to a unit with half an install in it until its owner has switched it off", async () => {
+    store.set("sysex-unit:half-written", "written"), store.set("sysex-unit:way", "on");
+    const { link, heard, connect } = page(), f = await installer(sysexRoute(() => link), link);
+    await connect();
+    await wait(60);
+    expect([heard(), link.hushed]).toEqual([[], expect.stringContaining("switched off first")]);
+    await f.job.runs(); // "it was finished since, some other way"
+    await until(() => link.linked);
+    expect(heard()[0]).toEqual(PING);
+  });
+});
+
+describe("a firmware by another road than MIDI", () => {
+  it("nothing connects while it runs or its power must stay on; then everything does", async () => {
+    const { link, connect } = page(), f = await installer(lastPartRoute({ dieAt: () => PARTS - 1, blockMs: 8 }), link);
+    await toSend(f);
+    const go = f.send();
+    await wait(12);
+    expect([await link.connect(), link.startDemo(demo()), link.mode, link.powerOn]).toEqual([false, false, "none", "a firmware is being written"]);
+    await go;
+    expect([f.job.held, await link.connect(), link.message]).toEqual([true, false, expect.stringContaining("power must stay on")]);
+    f.job.release(true);
+    expect([f.job.state.is, link.holds, store.get("last-part-unit:way")]).toEqual(["done", null, undefined]);
+    f.next();
+    expect(f.walk.at).toBe("check");
+    await connect();
+    expect(link.linked).toBe(true);
+  });
+  it("on the pretend unit the same, but nothing is said of a real unit's power, and a real one that is connected goes on", async () => {
+    const { link, heard, connect } = page(), f = await installer(lastPartRoute({ blockMs: 8 }), link);
+    await connect(), await toSend(f, "on", true);
+    const go = f.send();
+    await wait(12);
+    expect([await link.connect(), link.powerOn, link.hushed]).toEqual([false, null, null]);
+    const before = heard().length;
+    await wait(15);
+    expect(heard().length).toBeGreaterThan(before);
+    await go;
+    expect([f.job.state.is, link.holds]).toEqual(["done", null]);
+  });
+  it("the pretend unit breaks off as the real one would, on either road, and leaves nothing behind for a real one", async () => {
+    for (const make of [(l: Link): Installer<any> => new Installer(sysexRoute(() => l)), (): Installer<any> => new Installer(lastPartRoute())]) {
+      const { link, connect } = page(), f = make(link);
+      made.push(f), f.tie(link);
+      await f.job.ready, await connect(), await toFind(f, "off", true);
+      f.pull = true;
+      await f.find(), f.next(), await f.send();
+      expect([f.job.state.is, link.hushed, link.powerOn, link.linked]).toEqual(["failed", null, null, true]);
+      if (f.job.held) f.job.release(false); // its last blocks
+      expect([f.mustGo, link.holds, [...store.keys()].filter((k) => /half|way/.test(k))]).toEqual([false, null, []]);
+      f.again(), await f.find(), f.next(), await f.send(), f.next();
+      expect([f.walk.at, f.job.state.is]).toEqual(["check", "done"]);
+      f.finish();
+      expect([f.practice, f.asks]).toEqual([false, true]);
+    }
+  });
+  it("a unit that is unplugged after it was found is no longer found", async () => {
+    let gone: (e: { device: unknown }) => void = () => undefined, ears = 0;
+    const d = { vendorId: 1, productId: 2, configuration: 1, open: async () => undefined, close: async () => undefined, claimInterface: async () => undefined } as unknown as UsbDeviceLike;
+    const usb = { requestDevice: async () => d, addEventListener: (_: string, f: typeof gone) => (ears++, void (gone = f)), removeEventListener: () => void ears-- };
+    const spec = { vendorId: 1, productId: 2, interface: 0, endpoint: 1, packet: 64, sendMs: 50, words: { other: "", taken: "" } };
+    const f = await installer(lastPartRoute({}, { open: (told) => openUsb(usb, spec, told) }));
+    await toSend(f);
+    gone({ device: {} });
+    expect(f.found).toBe(true);
+    gone({ device: d });
+    expect([f.found, f.walk.at, f.said?.text]).toEqual([false, "find", expect.stringContaining("unplugged or switched off")]);
+    await f.find();
+    f.go("file");
+    expect(ears).toBe(0);
+    // and by the route's own word, where `open` says nothing
+    let told: () => void = () => undefined;
+    const h = await installer(lastPartRoute({}, { whenGone: (t) => (told = t) }));
+    await toSend(h), told();
+    expect(h.found).toBe(false);
+  });
+});
+
+describe("a reload in the last part", () => {
+  const left = async (way: Way | null, more: Partial<Route<any>> = {}) => {
+    store.set("last-part-unit:half-written", "last");
+    if (way) store.set("last-part-unit:way", way);
+    const { link } = page(), f = await installer(lastPartRoute({}, more), link);
+    return { f, link };
+  };
+  it("shows the step that says to leave the power on, the way it was going, and nothing else can be done", async () => {
+    const { f, link } = await left("off");
+    expect([f.job.held, f.walk.at, f.way, link.powerOn, await link.connect()]).toEqual([true, "send", "off", expect.any(String), false]);
+    f.go("find"), f.next(), f.finish(), f.again(), f.begin("on", true);
+    expect([f.walk.at, f.practice, f.way]).toEqual(["send", false, "off"]);
+  });
+  it("it finished: on to the last step, and nothing of it is remembered", async () => {
+    const { f, link } = await left("on");
+    f.job.release(true);
+    f.next();
+    expect([f.walk.at, f.job.hurt, store.size, link.holds]).toEqual(["check", false, 0, null]);
+    f.go("find"); // what the steps before held isn't there any more
+    expect([f.walk.at, f.past, f.walk.missing("risk").length]).toEqual(["choose", false, 1]);
+  });
+  it("it didn't: from the first step, the same way, to the end", async () => {
+    const { f } = await left("off");
+    f.job.release(false);
+    f.again();
+    expect([f.walk.at, f.way, f.walk.open("own")]).toEqual(["choose", "off", false]);
+    f.next(), f.walk.tick("risk", true), f.next(), f.walk.tick("own", true), f.next(), await f.choose(file), f.next();
+    await f.find();
+    expect([f.found, f.mustGo]).toEqual([false, true]);
+    f.wasOff();
+    await f.find(), f.next(), await f.send(), f.next();
+    expect([f.walk.at, f.job.hurt]).toEqual(["check", false]);
+  });
+  it("it starts normally, or its owner has said so in another tab: the first step", async () => {
+    const one = await left("on"), two = await installer(lastPartRoute());
+    expect(two.walk.at).toBe("send");
+    one.f.job.release("starts");
+    await until(() => !two.job.held);
+    expect([one.f.walk.at, one.f.past, one.link.holds, two.walk.at, two.past]).toEqual(["choose", false, null, "choose", false]);
+  });
+  it("a tab on the pretend unit says it too, and leads there", async () => {
+    const { link } = page(), f = await installer(lastPartRoute(), link);
+    f.begin("on", true);
+    store.set("last-part-unit:way", "off");
+    storage.setItem("last-part-unit:half-written", "last");
+    await until(() => link.powerOn);
+    expect([f.job.held, link.powerOn]).toEqual([false, expect.stringContaining("power must stay on")]);
+    f.begin("on", false);
+    await until(() => f.job.held);
+    expect([f.walk.at, f.way, f.job.warns]).toEqual(["send", "off", false]);
+  });
+});
+
+describe("finishing an install that broke off", () => {
+  const breaks = () => { let first = true; return () => (first ? ((first = false), 2) : Infinity); };
+  it("goes the way it was going, also in a browser that keeps nothing", async () => {
+    for (const keeps of [true, false]) {
+      store.clear();
+      if (!keeps) put("localStorage", { getItem: () => null, setItem: () => { throw new Error("off"); }, removeItem: () => { throw new Error("off"); } });
+      const f = await installer(lastPartRoute({ dieAt: breaks() }));
+      await toSend(f, "off"), await f.send();
+      expect([f.job.broke, f.way]).toEqual([true, "off"]);
+      f.begin("on", true); // practising in between
+      f.finish();
+      expect([f.way, f.practice, f.asks]).toEqual(["off", false, false]);
+    }
+  });
+  it("asks where nobody knows it", async () => {
+    store.set("last-part-unit:half-written", "written");
+    const f = await installer(lastPartRoute());
+    f.finish();
+    expect([f.asks, f.walk.missing("choose").length]).toEqual([true, 1]);
+    f.next();
+    expect(f.walk.at).toBe("choose");
+    f.begin("on");
+    f.next();
+    expect([f.asks, f.walk.at]).toEqual([false, "risk"]);
+  });
+  it("an attempt that wrote nothing doesn't change which way broke off", async () => {
+    store.set("last-part-unit:half-written", "written"), store.set("last-part-unit:way", "off");
+    const f = await installer(lastPartRoute({ dieAt: () => -1 }));
+    f.wasOff();
+    await toSend(f, "on"), await f.send();
+    expect([f.job.state, f.mustGo]).toEqual([expect.objectContaining({ is: "failed", written: false }), false]);
+    f.finish();
+    expect(f.way).toBe("off");
+  });
+  it("the unit is spoken to only after a power cycle: also after a reload and in another tab, by the page's eyes or its owner's word", async () => {
+    let asked = 0, told: () => void = () => undefined;
+    const make = (more: Partial<Route<any>> = {}) => installer(lastPartRoute({ dieAt: breaks() }, { greet: async () => (asked++, null), whenGone: (t) => (told = t), ...more }));
+    const a = await make(), b = await make();
+    await toSend(a), await a.send();
+    expect([asked, a.mustGo, b.mustGo]).toEqual([1, true, true]);
+    await until(() => !b.job.elsewhere);
+    const c = await make({ whenGone: undefined }); // loaded after it, and a browser that can't see it go
+    for (const f of [b, c]) {
+      await toFind(f), await f.find();
+      expect([f.found, f.said?.bad, asked]).toEqual([false, true, 1]);
+    }
+    c.wasOff(), await c.find();
+    expect([c.found, asked]).toEqual([true, 2]);
+    const d = await make();
+    await toFind(d), told(), await d.find();
+    expect([d.found, asked]).toEqual([true, 3]);
+    // a file on a card: the unit has nothing to do with it
+    expect((await make({ powerCycle: false })).mustGo).toBe(false);
+  });
+});
+
+describe("another tab's install", () => {
+  it("is known in practice too: nothing is found, connected or begun there, and it is over when that tab says so", async () => {
+    const route = lastPartRoute({ blockMs: 15 }), a = await installer(route), { link } = page(), b = await installer(lastPartRoute({ blockMs: 12 }), link);
+    await toSend(b, "on", true);
+    await toSend(a);
+    const go = a.send(), practice = b.send(); // the pretend one runs meanwhile, and doesn't hide it
+    await until(() => b.job.elsewhere);
+    expect([b.job.running, link.holds]).toEqual([true, "the pretend install is running"]);
+    await practice;
+    expect([b.busy, link.powerOn, await link.connect()]).toEqual([true, "another tab of this page is writing a firmware", false]);
+    await go;
+    await until(() => !b.job.elsewhere);
+    expect([b.busy, link.holds]).toEqual([false, null]);
+  });
+});
+
+describe("what waits when the port is changed", () => {
+  const rig = async (gone = false) => {
+    const midi = new FakeMidi();
+    for (const id of ["a", "b"]) midi.plug(id, id);
+    const link = new Link({ name: `wait${n++}`, log: new Log(() => ({ text: "x" })), begin: () => () => undefined, session: (p) => new Session(p, { message: Uint8Array.from(PING), match: (m) => (m[1] === 2 ? 1 : undefined) }, 60) }, async () => midi);
+    open.push(() => link.stop());
+    await link.connect(), await link.ports!.choose("input", "a"), await link.ports!.choose("output", "a");
+    const s = link.session!, got = (id: string) => midi.outs.get(id)!.got.map((x) => x.d[1]);
+    const slow = s.run((x) => x(Uint8Array.of(0xf0, 7, 0xf7), () => undefined)).catch((e: unknown) => e);
+    midi.ins.get("a")!.feed([0xf0, 2, 0xf7]);
+    await wait(1);
+    const store = s.run((x) => x(Uint8Array.of(0xf0, 0x33, 0xf7), () => 1), { key: "store" }).catch((e: unknown) => e);
+    expect([got("a"), gone]).toEqual([[1, 7], gone]);
+    return { midi, link, s, got, slow, store };
+  };
+  it("another port: it fails, and never reaches the other unit", async () => {
+    for (const slowly of [false, true]) {
+      const { midi, link, s, got, slow, store } = await rig(), p = link.ports!;
+      // a browser that opens slowly, and tells of the opening before it is done
+      const b = midi.outs.get("b") as { connection?: string; open?: () => Promise<unknown> };
+      if (slowly) b.open = async () => { await wait(5); b.connection = "open"; midi.ears.forEach((e) => e({})); };
+      await p.choose("input", "b"), await p.choose("output", "b"), await wait(15);
+      expect([await store, await slow]).toEqual([expect.any(PortBack), expect.any(PortBack)]);
+      const next = s.run(async (x) => x(Uint8Array.of(0xf0, 0x34, 0xf7), () => 1));
+      await wait(1);
+      midi.ins.get("b")!.feed([0xf0, 2, 0xf7]), await wait(1), midi.ins.get("b")!.feed([0xf0, 9, 0xf7]);
+      await next;
+      expect([got("a"), got("b")]).toEqual([[1, 7], [1, 0x34]]);
+    }
+  });
+  it("the same port, gone and back: it failed when the port went, and nothing old goes out afterwards", async () => {
+    const { midi, s, got, store } = await rig(true), u = [midi.ins.get("a")!, midi.outs.get("a")!] as const;
+    midi.unplug("a"), await wait(1);
+    expect(await store).toBeInstanceOf(Error);
+    midi.ins.set("a", u[0]), midi.outs.set("a", u[1]), midi.ears.forEach((e) => e({})), await wait(80);
+    expect([s.status.phase, got("a")]).toEqual(["checking", [1, 7]]);
+  });
+  it("a page that only wants its unit asked again keeps what waits", async () => {
+    const { midi, s, got, store } = await rig();
+    s.recheck();
+    await wait(70); // the one before has given up
+    midi.ins.get("a")!.feed([0xf0, 2, 0xf7]), await wait(1), midi.ins.get("a")!.feed([0xf0, 9, 0xf7]);
+    expect([await store, got("a")]).toEqual([1, [1, 7, 1, 0x33]]);
+  });
+});

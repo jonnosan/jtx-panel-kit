@@ -104,9 +104,8 @@ export abstract class UnitModel<T extends string = string> {
   /** Not while a long job runs: it would be cut off half-way. */
   async disconnect(): Promise<boolean> {
     const job = this.link.holds;
-    if (job) return this.say(`Not now: ${job}. Wait until that has ended, or stop it first.`), false;
-    await this.link.disconnect();
-    return true;
+    if (job) return this.say(this.link.notNow(job)), false;
+    return this.link.disconnect();
   }
   /** The page is going. */
   stop() {

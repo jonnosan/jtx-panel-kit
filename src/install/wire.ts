@@ -43,6 +43,8 @@ export interface UsbDeviceLike {
 }
 export interface UsbLike {
   requestDevice(o: { filters: { vendorId: number; productId: number }[] }): Promise<UsbDeviceLike>;
+  addEventListener?(type: "disconnect", fn: (e: { device: unknown }) => void): void;
+  removeEventListener?(type: "disconnect", fn: (e: { device: unknown }) => void): void;
 }
 export interface UsbUnit {
   vendorId: number;
@@ -65,8 +67,9 @@ function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
   });
 }
 
-/** Asks the owner to pick the unit (only on a click). null: nothing was picked. */
-export async function openUsb(usb: UsbLike, unit: UsbUnit): Promise<Wire | null> {
+/** Asks the owner to pick the unit (only on a click). null: nothing was picked. `gone` is called when it is unplugged or switched off, until the
+ *  wire is closed. */
+export async function openUsb(usb: UsbLike, unit: UsbUnit, gone?: () => void): Promise<Wire | null> {
   let d: UsbDeviceLike;
   try {
     d = await usb.requestDevice({ filters: [{ vendorId: unit.vendorId, productId: unit.productId }] });
@@ -83,7 +86,11 @@ export async function openUsb(usb: UsbLike, unit: UsbUnit): Promise<Wire | null>
     await d.close().catch(() => undefined);
     throw new WireError(`${unit.words.taken} (${(e as Error).message})`);
   }
-  return usbWire(d, unit);
+  const w = usbWire(d, unit);
+  if (!gone || !usb.addEventListener) return w;
+  const left = (e: { device: unknown }) => void (e.device === d && gone());
+  usb.addEventListener("disconnect", left);
+  return { ...w, close: () => (usb.removeEventListener?.("disconnect", left), w.close()) };
 }
 export function usbWire(d: UsbDeviceLike, unit: Pick<UsbUnit, "endpoint" | "packet" | "sendMs">): Wire {
   let shut = false;

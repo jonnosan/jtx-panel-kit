@@ -7,6 +7,8 @@ export interface Reason {
   controls: boolean;
   /** polling waits while it lasts */
   polls: boolean;
+  /** nothing at all of the session's goes out while it lasts, not even a ping: the unit is in its update mode. Only a long job's own messages would */
+  all: boolean;
   /** a long job of this page: the tab warns before closing, the screen is kept awake */
   job: boolean;
 }
@@ -17,7 +19,7 @@ export class Busy {
 
   /** Returns `end`; calling it more than once does nothing. */
   begin(why: string, o: Partial<Omit<Reason, "why">> = {}): () => void {
-    const r: Reason = { why, controls: o.controls ?? true, polls: o.polls ?? true, job: o.job ?? false };
+    const r: Reason = { why, controls: o.controls ?? true, polls: o.polls ?? true, all: o.all ?? false, job: o.job ?? false };
     this.reasons.push(r);
     this.tell();
     let on = true;
@@ -37,7 +39,7 @@ export class Busy {
     return this.reasons[0]?.why ?? null;
   }
   /** The first reason that holds this back, or null. */
-  holds(what: "controls" | "polls" | "job"): string | null {
+  holds(what: "controls" | "polls" | "job" | "all"): string | null {
     return this.reasons.find((r) => r[what])?.why ?? null;
   }
   subscribe(fn: () => void) {

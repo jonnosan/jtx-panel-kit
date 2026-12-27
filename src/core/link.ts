@@ -5,7 +5,9 @@
  *  - nothing at all is sent until the unit is this tab's (guards.ts, `holdUnit`), and then only a ping until it has answered;
  *  - what the device's code began (keys, polling) ends before the session does, and may still send its last messages;
  *  - the owner can't change the ports while a long job runs, and before they are changed the unit that is left may be told (`leave`);
- *  - another tab may ask for the unit (`takeOver`): it gets it unless a long job runs here.
+ *  - another tab may ask for the unit (`takeOver`): it gets it unless a long job runs here;
+ *  - while a firmware is on its way, by whatever road, nothing here changes the unit (`hold`), and where it goes over this very connection nothing
+ *    else goes out on it (`hush`). install/installer asks for both by itself.
  *
  *  The device gives its session and what to do with it (`begin`); the page listens to `state`. */
 import { guardJobs, holdUnit } from "./guards.js";
@@ -58,6 +60,7 @@ export const noMidi = (): string | null => {
   return s.ok ? null : NO_MIDI[s.reason];
 };
 const ASK_MS = 700;
+interface Hold { why: string; powerOn: boolean }
 export const TAKEN = "Another tab of this page has taken the unit over.";
 
 export class Link {
@@ -77,6 +80,11 @@ export class Link {
   private behind: (() => void) | null = null;
   private turn = 0;
   private ending = false;
+  private readonly held = new Set<Hold>();
+  /** why nothing goes out, and what ends that for the session that is there */
+  private readonly hushes = new Map<{ why: string }, (() => void) | null>();
+  /** nothing of the page's or the session's gets through to the port */
+  private shut = false;
   private readonly id = `${Date.now()}.${Math.random()}`;
   private readonly askKey: string;
   private readonly noKey: string;
@@ -101,11 +109,12 @@ export class Link {
   }
   /** The unit answers. */
   get linked() {
-    return this.session?.status.phase === "ready";
+    return this.session?.status.phase === "ready" && !this.hushed;
   }
   /** It should answer and doesn't, or no port is there: the page shows what to try. */
   get silent() {
     if (this.mode === "none" || this.linked || this.elsewhere) return false;
+    if (this.hushed && this.ports?.link === "open") return false; // it isn't asked
     return this.session?.status.phase !== "checking" || (!!this.ports && this.ports.link !== "open");
   }
   /** Which unit, connected or not. */
@@ -114,16 +123,77 @@ export class Link {
     if (this.mode === "none") return "Not connected";
     if (this.elsewhere) return `${at}: in use by another tab`;
     if (this.ports && this.ports.link !== "open") return this.ports.link === "unplugged" ? `${at}: unplugged` : "Choose the ports";
+    if (this.hushed) return `${at}: kept quiet`;
     return this.linked ? at : this.session?.status.phase === "checking" ? `${at}, asking…` : `${at} does not answer`;
   }
 
-  /** Why the unit can't be let go of just now: a long job runs. */
+  /** Why the unit can't be let go of just now: a long job runs, or the page holds it. */
   get holds(): string | null {
-    return this.session?.busy.holds("job") ?? null;
+    return [...this.held][0]?.why ?? this.session?.busy.holds("job") ?? null;
+  }
+  /** Until the returned function is called: no connecting, no demo unit, no other port, no disconnecting, and no other tab gets the unit. For what
+   *  the session doesn't know of, as a firmware that goes out over USB, or past the session. `powerOn`: a unit is being written to, so no part of
+   *  the page may say that its power can be cut (`Trouble` keeps its causes to itself) */
+  hold(why: string, { powerOn = false }: { powerOn?: boolean } = {}): () => void {
+    const h: Hold = { why, powerOn };
+    this.held.add(h);
+    this.tell();
+    return () => void (this.held.delete(h) && this.tell());
+  }
+  /** A unit is being written to, in words, or null. */
+  get powerOn(): string | null {
+    return [...this.held].find((h) => h.powerOn)?.why ?? null;
+  }
+  /** Why nothing is sent to the unit just now, or null. */
+  get hushed(): string | null {
+    return this.mode === "unit" ? ([...this.hushes.keys()][0]?.why ?? null) : null;
+  }
+  /** From now on a real unit hears nothing from here but what goes through `stream()`: no ping, no reading, no key, also if it is connected
+   *  only later. `still`: what was on its way has ended. After `end` the unit is asked again who it is, since it may have started anew. */
+  hush(why: string): { end(): void; still: Promise<void> } {
+    const h = { why };
+    this.hushes.set(h, null);
+    const still = this.quieten();
+    this.tell();
+    const end = () => {
+      const free = this.hushes.get(h);
+      if (!this.hushes.delete(h)) return;
+      if (!this.hushes.size) {
+        this.shut = false;
+        if (this.mode === "unit" && this.ports?.link === "open") this.session?.recheck(); // before what waits may go on
+      }
+      free?.();
+      this.tell();
+    };
+    return { end, still };
+  }
+  private async quieten() {
+    const s = this.session;
+    if (!s || this.mode !== "unit") return;
+    for (const [h, free] of this.hushes) if (!free) this.hushes.set(h, s.busy.begin(h.why, { all: true }));
+    await s.idle();
+    if (this.session === s && this.hushes.size) this.shut = true;
+  }
+  /** Why a firmware can't go out over this connection just now, or null. */
+  get cantStream(): string | null {
+    if (this.mode !== "unit" || !this.ports) return "Choose the MIDI ports of the unit first.";
+    if (this.elsewhere) return "Another tab of this page is using the unit. Take it over first, or close that tab.";
+    if (this.ports.link !== "open") return this.ports.link === "unplugged" ? "The MIDI port is unplugged." : "Choose the unit's input and its output first.";
+    return this.ends ? null : "The page is still taking the unit. Try again in a moment.";
+  }
+  /** The connection as it is now, for a firmware that must arrive whole (`sendTimed`). Every message is in the log. Null: `cantStream`. */
+  stream(): ReturnType<MidiPorts["stream"]> | null {
+    if (this.cantStream || !this.ports) return null;
+    const to = this.ports.stream();
+    return { lost: () => to.lost(), send: (m) => (this.o.log.add("out", m), to.send(m)) };
+  }
+  /** That something isn't done while `job` holds the unit, in words for the owner. */
+  notNow(job: string) {
+    return this.o.words?.holds?.(job) ?? `Not now: ${job}.${this.held.size ? "" : " Wait until that has ended, or stop it first."}`;
   }
   private refuse(): boolean {
     const job = this.holds;
-    if (job) this.say(this.o.words?.holds?.(job) ?? `Not now: ${job}. Wait until that has ended, or stop it first.`);
+    if (job) this.say(this.notNow(job));
     return !!job;
   }
   /** Returns whether it began: not while a long job runs on the unit that is there. */
@@ -158,9 +228,9 @@ export class Link {
     this.mode = "unit";
     // the session hears of the port before anything that `begin` adds
     this.wire(ports.port, (s) => this.offs.push(
-      ports.watch((link, back) => {
+      ports.watch((link, back, another) => {
         if (link !== "open") s.unplugged();
-        if (back) s.recheck();
+        if (back) s.recheck(another);
         this.tell();
       }),
     ));
@@ -176,7 +246,10 @@ export class Link {
     return true;
   }
   private wire(port: Port, first: (s: Session) => void = () => undefined) {
-    const s = (this.session = this.o.session(tap(port, (d, m) => this.o.log.add(d, m))));
+    const seen = tap(port, (d, m) => this.o.log.add(d, m));
+    this.shut = !!this.hushed;
+    const s = (this.session = this.o.session({ ...seen, send: (m, at) => void (this.shut || seen.send(m, at)) }));
+    void this.quieten();
     this.offs.push(s.subscribe(() => this.tell()), guardJobs(s));
     first(s);
     const begin = () => {
@@ -216,7 +289,7 @@ export class Link {
   }
   private heard(e: StorageEvent) {
     if (e.key === this.askKey && e.newValue && this.mode === "unit" && this.ends) {
-      const job = this.session?.busy.holds("job");
+      const job = this.holds;
       if (job) return keep(this.noKey, `${Date.now()} ${job}`), void keep(this.noKey, null);
       void this.disconnect().then(() => this.say(TAKEN));
     } else if (e.key === this.askKey && e.newValue && !e.newValue.startsWith(this.id) && this.elsewhere) this.behind?.();
@@ -240,18 +313,23 @@ export class Link {
     this.session?.close();
     this.demo?.close();
     this.ports?.close();
+    for (const h of this.hushes.keys()) this.hushes.set(h, null); // they go on for whatever is connected next
+    this.shut = false;
     this.letGo?.(); // last: whoever waits may begin now
     this.letGo = this.session = this.demo = this.ports = this.behind = null;
     this.mode = "none";
     this.elsewhere = false;
     this.tell();
   }
-  /** What is still on its way (keys let go) goes out first, for at most a second and a half. */
-  async disconnect() {
+  /** What is still on its way (keys let go) goes out first, for at most a second and a half. Returns whether it did: not while the page holds
+   *  the unit (`hold`). */
+  async disconnect(): Promise<boolean> {
+    if (this.held.size) return !this.refuse();
     const s = this.session;
     this.finish();
     s?.busy.begin("disconnecting", { polls: false }); // no control and no job begins any more; it ends with the session
     if (s && this.linked) await Promise.race([s.run(async () => 0), new Promise((r) => later(() => r(0), 1500))]).catch(() => undefined);
     if (this.session === s) this.stop();
+    return true;
   }
 }

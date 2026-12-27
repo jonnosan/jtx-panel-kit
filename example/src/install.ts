@@ -7,10 +7,13 @@
  *  | The unit | Take |
  *  |---|---|
  *  | answers every block over USB HID | `openHid` and `hidWire` in place of `openUsb` (the AVE-100's page: ave100-midiplusplus, src/firmware/loader.ts) |
- *  | takes SysEx and says nothing | `sendTimed` with a `TimedPlan`, over `link.ports.stream()`; `silent: true`; no `whenGone`; the wait after the last message until it has surely written (astatdsp) |
+ *  | takes SysEx and says nothing | `sendTimed` with a `TimedPlan`; `midi: true` and `open: async () => link.stream()`, so the page keeps its connection and sends nothing else on it; `silent: true`; no `whenGone`; the wait after the last message until it has surely written. A whole one: tests/routes.ts in the kit. (astatdsp does it by itself) |
  *  | an STM32 in its own update mode | `install/dfu` (jtx-disk0rd, src/install/kordbot.ts) |
  *  | reads a file from its card | `install/cardfolder`: `open` asks for the folder, `send` puts the file there (pyram0d, src/firmware/) |
  *  | has its firmware in a chip that is changed by hand | nothing is sent: a view of the page's own over `Walk` and `app/Steps`, with the finished file to save (dstatdsp, src/installing.ts and src/views/Firmware.tsx) |
+ *
+ *  A unit that rewrites its own update mode at the end, or writes everything only then: `keepOnFrom`, here and in the plan, and `sending.held` in words.tsx.
+ *  Nothing on a card or a chip needs the unit switched off after a break: `powerCycle: false`.
  *
  *  What is sent here gets a review of its own before it meets a real unit, and its label stays "untested" until it has. */
 import { sha256 } from "jtx-panel-kit/files/bytes";
@@ -85,8 +88,8 @@ export const route = (see: (dir: Direction, m: Uint8Array) => void, paceMs?: num
   images: imagesOf,
   pretendImages,
   cant: () => (usbOf() ? null : "This browser can't write to an Example Box: that takes Chrome or Edge on a computer."),
-  open: async () => {
-    const usb = usbOf(), w = usb && (await openUsb(usb, USB));
+  open: async (gone) => {
+    const usb = usbOf(), w = usb && (await openUsb(usb, USB, gone));
     return w && tapWire(w, see);
   },
   pretend: (way, pull) => tapWire(new DemoUpdate(pull ? { goneAt: Math.floor(bytesOf(way) / BLOCK / 2) } : {}, paceMs), see),
