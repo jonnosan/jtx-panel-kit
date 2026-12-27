@@ -6,6 +6,11 @@
 #         with: { walk: true }
 #         permissions: { contents: read, pages: write, id-token: write }
 #
+# The caller keeps its runs in order, for all of its jobs, under any name but "pages", which the last job here has (else the two wait for each other). Without
+# it a run for an older commit that takes longer publishes its page over a newer one:
+#
+#     concurrency: { group: "pages-${{ github.ref }}", cancel-in-progress: false }
+#
 # main is served at the page's address, and the branch `next`, if there is one, at /next/ beside it. The live page is main's alone: whatever goes wrong
 # in `next` (it doesn't build, its tests fail, it hangs), main is published as it is, without /next/. A push to `next` publishes nothing by itself:
 # start the caller by hand on main (gh workflow run pages.yml). A pull request is built and tested, and never published.
@@ -143,7 +148,7 @@ jobs:
     needs: join
     if: ${{ !cancelled() && needs.join.result == 'success' }}
     runs-on: ubuntu-latest
-    # one at a time, and one that has begun is not cut off
+    # one at a time, and one that has begun is not cut off. That the newest comes last is the caller's to see to (above)
     concurrency:
       group: pages
       cancel-in-progress: false

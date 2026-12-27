@@ -11,6 +11,12 @@ on:
 permissions:
   contents: read
 
+# One run after the other, from its first step to its last. Without it an older commit whose tests take longer would be published over a newer one. The name
+# isn't the one that the kit's workflow uses for its last job: the two would wait for each other
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   panel:
     uses: jonnosan/jtx-panel-kit/.github/workflows/panel.yml@KIT_COMMIT

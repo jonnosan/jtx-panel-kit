@@ -57,6 +57,11 @@ describe("the live page and `next`", () => {
     expect(joined(null, true).status).not.toBe(0);
   });
 });
+it("runs of a new panel's workflow go one after the other from the first step on, so that an older commit is never published over a newer one", () => {
+  const caller = readFileSync("example/.github/workflows/pages.yml", "utf8"), group = /^concurrency:\n  group: (.+)\n  cancel-in-progress: false$/m.exec(caller)?.[1];
+  expect(group).toBe("pages-${{ github.ref }}");
+  expect(/^ {4}concurrency:\n {6}group: (.+)$/m.exec(jobs.deploy!)?.[1]).toBe("pages"); // the same name would have the two wait for each other
+});
 it("a new panel's own workflow has the page walked before it is published, so that nothing of the example goes public", () => {
   expect(readFileSync("example/.github/workflows/pages.yml", "utf8")).toMatch(/^    with:\n      walk: true$/m);
 });
