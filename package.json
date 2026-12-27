@@ -28,7 +28,9 @@
     "./files/*": "./src/files/*.ts",
     "./install/*": "./src/install/*.ts",
     "./view/types": "./src/view/types.ts",
-    "./view/*": "./src/view/*.tsx"
+    "./view/*": "./src/view/*.tsx",
+    "./app/*": "./src/app/*.tsx",
+    "./style/*": "./src/style/*"
   },
   "files": [
     "src",

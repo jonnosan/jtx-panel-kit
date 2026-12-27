@@ -1,0 +1,47 @@
+/** The step that sends: the button, how far it is, stopping (asked twice), and how it ended. The words about the unit are the device's. */
+import type { ComponentChildren } from "preact";
+import type { SendJob, SendState } from "../install/job.js";
+
+type Failed = Extract<SendState, { is: "failed" }>;
+export function Sending({ job, of, ready, label, send, stopMeans, none, running, done, held, failed }: {
+  job: SendJob;
+  of: number;
+  /** it can be sent now */
+  ready: boolean;
+  label: string;
+  send(): void;
+  /** what stopping now would leave, in words */
+  stopMeans: (confirmed: number) => string;
+  /** before it begins: how long it takes, what the unit will show */
+  none: ComponentChildren;
+  running: (confirmed: number, of: number) => string;
+  done: ComponentChildren;
+  /** only for units whose power must stay on after some failures: how long to wait and what to look for */
+  held?: { why: ComponentChildren; well: string; else: string };
+  failed: (s: Failed) => ComponentChildren;
+}) {
+  const s = job.state, at = s.is === "running" || s.is === "failed" ? s.confirmed : s.is === "done" ? of : 0;
+  return (
+    <>
+      <div class="row">
+        {(s.is === "none" || s.is === "running") && <button class="main" id="send" disabled={!ready || s.is === "running"} onClick={send}>{s.is === "running" ? "Sending…" : label}</button>}
+        {s.is === "running" && !job.stopping && <button id="stop" onClick={() => job.stop(null)}>Stop…</button>}
+      </div>
+      {s.is === "running" && job.stopping && (
+        <div class="warn" id="sure"><p>{stopMeans(s.confirmed)}</p>
+          <div class="row"><button class="main" id="keep" onClick={() => job.stop(false)}>Keep going</button><button id="stop-sure" onClick={() => job.stop(true)}>Stop it</button></div></div>
+      )}
+      <progress max={of} value={at} aria-label="Confirmed" />
+      <div role="status" id="send-state">
+        {s.is === "none" && <p class="mute">{none}</p>}
+        {s.is === "running" && <p>{running(s.confirmed, s.of)}</p>}
+        {s.is === "done" && <p class="good">✓ {done}</p>}
+        {s.is === "failed" && job.held && held && (
+          <div class="warn" id="keep-on"><p class="bad">{s.why}</p>{held.why}
+            <div class="row"><button class="main" id="held-end" onClick={() => job.release(true)}>{held.well}</button><button id="held-else" onClick={() => job.release(false)}>{held.else}</button></div></div>
+        )}
+        {s.is === "failed" && !job.held && failed(s)}
+      </div>
+    </>
+  );
+}
