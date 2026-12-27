@@ -8,7 +8,7 @@
  *  - `goesOn`: the job may go on by itself (reading what is the same whenever it is read). The session pings first, then sends
  *    what the job asked;
  *  - the job sends the session's own ping and it is answered: it has looked who is there, and may tidy up or go on.
- *  What only waited when the owner chose another port fails too (`recheck(true)`): it was meant for the unit that was left.
+ *  What only waited when the owner chose another port fails too (`recheck(true)`), but for polling: it was meant for the unit that was left.
  *  A job that also sends by itself (`port.send`) must ask `line()` before each message. What goes out beside the session, as a
  *  firmware does (`MidiPorts.stream`), isn't touched by any of this: that stream ends at the first break and doesn't come back.
  *
@@ -93,6 +93,8 @@ export class Session<A = unknown> {
   private doubtful = true;
   /** counts how often the port went or came back */
   private breaks = 0;
+  /** counts how often the owner chose another port */
+  private others = 0;
   /** for each job's exchange, the count at which it is open */
   private sinces = new WeakMap<Exchange, () => number>();
   private abort: ((e: unknown) => void) | null = null;
@@ -187,11 +189,12 @@ export class Session<A = unknown> {
       const polls = !!this.busy.holds("polls") || !!this.busy.holds("all");
       let i = this.queue.findIndex((j) => (polls ? this.mayRun(j, true) : !j.low));
       if (i < 0 && !polls) i = 0;
-      const job = i < 0 ? undefined : this.queue.splice(i, 1)[0];
+      const job = i < 0 ? undefined : this.queue.splice(i, 1)[0], others = this.others;
       if (!job) break;
       try {
         if (this.doubtful) {
           await this.recover();
+          if (others !== this.others && !job.low) throw new PortBack(); // it was meant for the unit that was there when the ping went out
           // a reason began while the ping was out: the job waits for it, at the front, as it was
           if (!this.mayRun(job, !!this.busy.holds("polls"))) {
             this.queue.unshift(job);
@@ -207,7 +210,13 @@ export class Session<A = unknown> {
     for (const r of this.idlers.splice(0)) r();
   }
   private async recover() {
-    this.hear((await this.exchange(this.ping.message, (m) => this.ping.match(m) ?? undefined)) as NonNullable<A>);
+    let answer: A, others: number;
+    // an owner changes one side after the other: an answer that comes meanwhile may be the old unit's, while the next message goes to the new one
+    do {
+      others = this.others;
+      answer = await this.exchange(this.ping.message, (m) => this.ping.match(m) ?? undefined);
+    } while (others !== this.others);
+    this.hear(answer as NonNullable<A>);
     this.doubtful = false;
     this.set({ phase: "ready" });
   }
@@ -282,15 +291,15 @@ export class Session<A = unknown> {
    *  no further (`goesOn` and the top of this file).
    *
    *  `another`: the owner chose another port (`MidiPorts.watch` says so). What still waited was asked of the unit that was left, so it fails and is
-   *  never sent to this one. When the same port comes back nothing waits any more: that failed when the port went (`unplugged`), and what
+   *  never sent to this one; only polling (`low`) goes on, after the ping, since it reads whatever unit is there. When the same port comes back nothing waits any more: that failed when the port went (`unplugged`), and what
    *  is asked meanwhile fails at once. Called by a page that only wants the unit asked again, what waits goes out after the ping. */
   recheck(another = false) {
     if (this.status.phase === "closed") return;
     this.doubtful = true;
     this.breaks++;
     if (another) {
-      for (const j of this.queue.splice(0)) j.fail(new PortBack());
-      this.abort?.(new PortBack()); // what is on its way was asked of the other unit: no answer of this one may be taken for it
+      this.others++;
+      for (const j of this.queue.splice(0)) j.low ? this.queue.push(j) : j.fail(new PortBack());
     }
     this.hear(null);
     this.set({ phase: "checking" });

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Link } from "../src/core/link.js";
 import { Log } from "../src/core/log.js";
 import { Poller } from "../src/core/poller.js";
-import { PortBack, Session } from "../src/core/session.js";
+import { NoAnswer, PortBack, Session } from "../src/core/session.js";
 import { Installer, type Route, type Way } from "../src/install/installer.js";
 import { openUsb, type UsbDeviceLike } from "../src/install/wire.js";
 import { FakeMidi } from "../src/testing/fakemidi.js";
@@ -394,13 +394,26 @@ describe("what waits when the port is changed", () => {
       const b = midi.outs.get("b") as { connection?: string; open?: () => Promise<unknown> };
       if (slowly) b.open = async () => { await wait(5); b.connection = "open"; midi.ears.forEach((e) => e({})); };
       await p.choose("input", "b"), await p.choose("output", "b"), await wait(15);
-      expect([await store, await slow]).toEqual([expect.any(PortBack), expect.any(PortBack)]);
+      expect([await store, await slow]).toEqual([expect.any(PortBack), expect.any(NoAnswer)]);
       const next = s.run(async (x) => x(Uint8Array.of(0xf0, 0x34, 0xf7), () => 1));
       await wait(1);
       midi.ins.get("b")!.feed([0xf0, 2, 0xf7]), await wait(1), midi.ins.get("b")!.feed([0xf0, 9, 0xf7]);
       await next;
       expect([got("a"), got("b")]).toEqual([[1, 7], [1, 0x34]]);
     }
+  });
+  it("a job whose ping was out already doesn't reach it either, though the old unit answers between the two choices; polling goes on there", async () => {
+    const { midi, link, s, got, slow } = await rig(), p = link.ports!, feed = async (id: string, ...m: number[]) => { midi.ins.get(id)!.feed([0xf0, ...m, 0xf7]); await wait(1); };
+    await slow; // unanswered: the next one asks who is there first
+    const write = s.run((x) => x(Uint8Array.of(0xf0, 0x33, 0xf7), () => 1)).catch((e: unknown) => e), poll = s.run((x) => x(Uint8Array.of(0xf0, 0x34, 0xf7), () => 1), { low: true });
+    await wait(1);
+    await p.choose("output", "b");
+    const sofar = got("a").length;
+    await feed("a", 2);
+    expect([s.status.phase, got("b")]).toEqual(["checking", [1]]);
+    await p.choose("input", "b");
+    await feed("b", 2), await feed("b", 2), await feed("b", 9);
+    expect([await write, await poll, got("a").length, got("b")]).toEqual([expect.any(PortBack), 1, sofar, [1, 1, 0x34]]);
   });
   it("the same port, gone and back: it failed when the port went, and nothing old goes out afterwards", async () => {
     const { midi, s, got, store } = await rig(true), u = [midi.ins.get("a")!, midi.outs.get("a")!] as const;
