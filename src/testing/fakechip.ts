@@ -13,11 +13,12 @@ export class FakeChip implements DfuUsb {
   private state = 2; private status = 0; private pointer = 0x08000000; private todo: (() => void) | null = null;
 
   constructor(image: Uint8Array) { this.flash.set(image); }
-  dfu(rest: (ms: number) => Promise<unknown> = async () => undefined) { return new Dfu(this, 0, 2048, rest); }
+  dfu(rest: (ms: number) => Promise<unknown> = async () => undefined) { return new Dfu(this, 0, 2048, rest, this.sectors); }
   private one() { if (this.left-- <= 0) throw new DOMException("The device was disconnected.", "NotFoundError"); }
   async controlTransferOut(s: Setup, data?: BufferSource) {
     this.one();
     const d = data ? new Uint8Array((data as Uint8Array).slice()) : new Uint8Array(0), ok = { status: "ok", bytesWritten: d.length };
+    if (s.request === 6 && (this.state === 4 || this.state === 10) || s.request === 4 && this.state !== 10) { this.state = 10; this.status = 15; return { status: "stall", bytesWritten: 0 }; } // as the DFU rules have it
     if (s.request === 4 || s.request === 6) { this.state = 2; this.status = 0; return ok; }
     if (s.request !== 1 || (this.state !== 2 && this.state !== 5)) { this.state = 10; this.status = 15; return { status: "stall", bytesWritten: 0 }; }
     const at = d.length === 5 ? (d[1]! | (d[2]! << 8) | (d[3]! << 16) | (d[4]! << 24)) >>> 0 : 0;

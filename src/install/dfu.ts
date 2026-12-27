@@ -10,7 +10,15 @@ const DNLOAD = 1, UPLOAD = 2, GETSTATUS = 3, CLRSTATUS = 4, ABORT = 6;
 const IDLE = 2, DNBUSY = 4, DNLOAD_IDLE = 5, UPLOAD_IDLE = 9, ERROR = 10;
 export class DfuError extends Error {
   override name = "DfuError";
+  /** @param status what the chip gave as the reason, if it was asked (ST's note: 0x0b, a vendor's own; read protection is one) */
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
 }
+/** A chip is asked one thing at a time, by one job: the address and the block that goes there are two requests. */
+const taken = new WeakSet<object>();
+/** The longest one command may take: a sector of 128 KB is erased in a few seconds. */
+const LONGEST_MS = 60_000;
 export interface Setup { requestType: "standard" | "class" | "vendor"; recipient: "device" | "interface" | "endpoint" | "other"; request: number; value: number; index: number }
 
 /** The part of a USBDevice this needs. */
@@ -35,46 +43,75 @@ export function sectors(name: string): Sector[] {
 }
 
 export class Dfu {
-  constructor(private readonly usb: DfuUsb, private readonly iface: number, readonly block = 2048, private readonly rest: (ms: number) => Promise<unknown> = (ms) => sleep(ms)) {}
+  constructor(private readonly usb: DfuUsb, private readonly iface: number, readonly block = 2048, private readonly rest: (ms: number) => Promise<unknown> = (ms) => sleep(ms), /** where it may erase and write; left out: anywhere */ private readonly sectors: readonly Sector[] | null = null) {}
+  private gone = false;
+  /** No request more from this one, whatever it was doing. */
+  end() {
+    this.gone = true;
+  }
+  private async alone<T>(job: () => Promise<T>): Promise<T> {
+    if (taken.has(this.usb)) throw new DfuError("the unit is busy with another job");
+    taken.add(this.usb);
+    try {
+      return await job();
+    } finally {
+      taken.delete(this.usb);
+    }
+  }
+  private open() {
+    if (this.gone) throw new DfuError("the connection was closed");
+  }
   private setup(request: number, value: number): Setup {
     return { requestType: "class", recipient: "interface", request, value, index: this.iface };
   }
   private async out(request: number, value = 0, data?: Uint8Array) {
+    this.open();
     const r = await this.usb.controlTransferOut(this.setup(request, value), data as BufferSource | undefined);
     if (r.status !== "ok" || r.bytesWritten !== (data?.length ?? 0)) throw new DfuError(`the unit didn't take request ${request} (${r.status})`);
   }
   private async status() {
+    this.open();
     const r = await this.usb.controlTransferIn(this.setup(GETSTATUS, 0), 6);
     if (r.status !== "ok" || r.data?.byteLength !== 6) throw new DfuError("no status from the unit");
     const d = r.data;
     return { status: d.getUint8(0), wait: d.getUint8(1) | (d.getUint8(2) << 8) | (d.getUint8(3) << 16), state: d.getUint8(4) };
   }
   /** To the idle state, from wherever an earlier job left it. */
-  async ready() {
+  private async ready() {
+    const t0 = performance.now();
     for (let i = 0; i < 4; i++) {
       const s = await this.status();
       if (s.state === IDLE) return;
+      if (s.state === DNBUSY && performance.now() - t0 < LONGEST_MS) {
+        await this.rest(Math.min(Math.max(s.wait, 10), 1000)); // still at what a page before this one asked for
+        i--;
+        continue;
+      }
       await this.out(s.state === ERROR ? CLRSTATUS : ABORT);
     }
     throw new DfuError("the unit doesn't come to rest");
   }
   /** After a command or a block: the first status starts it, then wait until it is done. */
   private async finish(what: string) {
+    const t0 = performance.now();
     let s = await this.status();
-    for (let i = 0; s.state === DNBUSY && i < 500; i++) {
+    while (s.state === DNBUSY && performance.now() - t0 < LONGEST_MS) {
       await this.rest(Math.min(Math.max(s.wait, 1), 5000));
       s = await this.status();
     }
     if (s.state !== DNLOAD_IDLE || s.status) {
       await this.out(CLRSTATUS).catch(() => undefined);
-      throw new DfuError(`${what} failed (status ${s.status}, state ${s.state})`);
+      throw new DfuError(`${what} failed (status ${s.status}, state ${s.state})`, s.status);
     }
   }
   private async command(op: number, at: number, what: string) {
     await this.out(DNLOAD, 0, Uint8Array.from([op, at & 255, (at >>> 8) & 255, (at >>> 16) & 255, at >>> 24]));
     await this.finish(what);
   }
-  async read(at: number, size: number, tell: (done: number) => void = () => undefined): Promise<Uint8Array> {
+  read(at: number, size: number, tell: (done: number) => void = () => undefined): Promise<Uint8Array> {
+    return this.alone(() => this.reads(at, size, tell));
+  }
+  private async reads(at: number, size: number, tell: (done: number) => void): Promise<Uint8Array> {
     await this.ready();
     await this.command(0x21, at, "setting the address");
     await this.ready();
@@ -82,8 +119,12 @@ export class Dfu {
     // whole blocks always: the note can be read as if a shorter one were counted by its own length
     for (let done = 0, n = 2; done < size; n++) {
       const want = Math.min(this.block, size - done);
+      this.open();
       const r = await this.usb.controlTransferIn(this.setup(UPLOAD, n), this.block);
-      if (r.status !== "ok" || r.data?.byteLength !== this.block) throw new DfuError(`reading stopped at ${done} of ${size} bytes`);
+      if (r.status !== "ok" || r.data?.byteLength !== this.block) {
+        const why = await this.status().catch(() => null);
+        throw new DfuError(`reading stopped at ${done} of ${size} bytes${why?.status ? ` (status ${why.status})` : ""}`, why?.status);
+      }
       out.set(new Uint8Array(r.data.buffer, r.data.byteOffset, want), done);
       tell((done += want));
     }
@@ -92,12 +133,21 @@ export class Dfu {
     await this.ready();
     return out;
   }
-  async erase(at: number) {
-    await this.ready();
-    await this.command(0x41, at, `erasing 0x${at.toString(16)}`);
+  /** The sector that begins at `at`. */
+  erase(at: number): Promise<void> {
+    return this.alone(async () => {
+      if (this.sectors && !this.sectors.some((s) => s.at === at)) throw new DfuError(`no sector begins at 0x${at.toString(16)}: nothing was erased`);
+      await this.ready();
+      await this.command(0x41, at, `erasing 0x${at.toString(16)}`);
+    });
   }
   /** Into erased flash. */
-  async write(at: number, data: Uint8Array, tell: (done: number) => void = () => undefined) {
+  write(at: number, data: Uint8Array, tell: (done: number) => void = () => undefined): Promise<void> {
+    return this.alone(() => this.writes(at, data, tell));
+  }
+  private async writes(at: number, data: Uint8Array, tell: (done: number) => void) {
+    const all = this.sectors, last = all?.[all.length - 1];
+    if (all && (!last || !(at >= (all[0]?.at ?? 0) && at + data.length <= last.at + last.size))) throw new DfuError("that doesn't lie in the chip's flash: nothing was written");
     await this.ready();
     for (let done = 0; done < data.length; ) { // the address before every block, as dfu-util does: a short last one can't go astray
       const part = data.subarray(done, done + this.block);
@@ -158,7 +208,8 @@ export async function openDfu(usb: DfuBrowser, words: { none: string; other: str
         if (!/^@Internal Flash/.test(name)) continue;
         await d.claimInterface(i.interfaceNumber);
         await d.selectAlternateInterface(i.interfaceNumber, a.alternateSetting);
-        return { chip: new Dfu(d, i.interfaceNumber), sectors: sectors(name), close: () => d.close().catch(() => undefined) };
+        const all = sectors(name), chip = new Dfu(d, i.interfaceNumber, undefined, undefined, all);
+        return { chip, sectors: all, close: () => (chip.end(), d.close().catch(() => undefined)) };
       }
     throw new DfuError(words.other);
   } catch (e) {

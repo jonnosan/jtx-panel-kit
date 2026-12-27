@@ -21,8 +21,11 @@ export interface WalkRules {
   lacks(step: string, stands: boolean): readonly string[];
   onlyNow?: readonly string[];
   ofTheUnit?: readonly string[];
-  /** from this step on another unit changes nothing */
-  until?: string;
+  /** the step that brings about what the owner then vouches for (the file on the card): only a way that was kept after it can `stand`.
+   *  Left out: none can */
+  standsAfter?: string;
+  /** from this step on another unit changes nothing, since the unit comes and goes there by itself */
+  until: string;
   /** something runs that must not be walked away from */
   running?(): boolean;
 }
@@ -45,6 +48,7 @@ export class Walk<S extends WalkStep = WalkStep> {
   constructor(readonly way: string, readonly steps: readonly S[], private readonly rules: WalkRules) {
     const first = steps[0];
     if (!first) throw new RangeError(`the way "${way}" has no steps`);
+    for (const s of [rules.until, rules.standsAfter]) if (s !== undefined && this.index(s) < 0) throw new RangeError(`the way "${way}" has no step ${s}`);
     this.at = first.id;
   }
   subscribe(fn: () => void) {
@@ -106,7 +110,9 @@ export class Walk<S extends WalkStep = WalkStep> {
     return i >= 0 && this.steps.slice(0, i).every((s) => this.missing(s.id).length === 0);
   }
   go(id: string) {
-    if (this.running || !this.open(id)) return false;
+    if (this.running) return false;
+    this.askAgain(); // another unit came while something ran: before the step is left, not after
+    if (!this.open(id)) return this.tell(), false;
     this.at = id;
     this.goal = null;
     if (this.stands) this.other = true; // to before what the owner said held: it is asked again
@@ -130,8 +136,8 @@ export class Walk<S extends WalkStep = WalkStep> {
     this.tell();
   }
   private askAgain() {
-    const ids = (this.stands ? this.rules.onlyNow : this.rules.ofTheUnit) ?? [], until = this.rules.until ? this.index(this.rules.until) : Infinity;
-    if (!this.other || this.running || (until >= 0 && this.index(this.at) >= until)) return;
+    const ids = [...(this.rules.ofTheUnit ?? []), ...(this.stands ? (this.rules.onlyNow ?? []) : [])];
+    if (!this.other || this.running || this.index(this.at) >= this.index(this.rules.until)) return;
     this.other = false;
     const asked = this.steps.findIndex((s) => [...(s.ticks ?? []), ...(s.oneOf ?? [])].some((t) => ids.includes(t.id) && this.has(t.id)));
     this.untick(...ids);
@@ -146,20 +152,26 @@ export class Walk<S extends WalkStep = WalkStep> {
     if (this.index(step) <= 0 || this.last) return null;
     return { way: this.way, step, ticks: [...this.on].filter((t) => !(this.rules.onlyNow ?? []).includes(t)) };
   }
-  /** Goes on as far as what was kept allows. `still`: the owner has just said that things are as they were. */
+  /** Whether the owner may be asked if things are still as they were: only when they had got past `standsAfter`. */
+  mayStand(k: Kept) {
+    const { standsAfter } = this.rules;
+    return standsAfter !== undefined && this.index(k.step) > this.index(standsAfter);
+  }
+  /** Goes on as far as what was kept allows. `still`: the owner has just said that things are as they were; it counts only if it `mayStand`. */
   restore(k: Kept, still: boolean) {
     this.on.clear();
     for (const id of k.ticks) if (this.owner(id) && !(this.rules.onlyNow ?? []).includes(id)) this.on.add(id);
-    this.stands = still;
+    this.stands = still && this.mayStand(k);
     this.goal = this.index(k.step) >= 0 ? k.step : null;
     this.land();
     this.tell();
   }
-  /** What was missing may be there now (the file, chosen again): on to where it was. Call it when `lacks` has changed after `restore`. */
+  /** What was missing after `restore` is there again (the right file, chosen once more): on as far as that allows. Once; from there on the owner
+   *  goes by Next. */
   goOn() {
-    if (!this.goal) return;
+    if (!this.goal || this.running) return;
     this.land();
-    if (this.at === this.goal) this.goal = null;
+    this.goal = null;
     this.tell();
   }
   /** To the step of before, or the first one before it that waits for something. */
@@ -188,6 +200,15 @@ export function readKept(store: TabStore | null, key: string, fits: string, ways
   } catch {
     return null;
   }
+}
+/** Keeps a walk as it goes, until the returned function is called. Another way that was kept isn't lost by only looking at this one: it is
+ *  written over once this one has got past its first step (or was restored: `own`), and cleared at the last step. */
+export function keepWalk(w: Walk, store: TabStore | null, key: string, fits: string, own = false): () => void {
+  return w.subscribe(() => {
+    const k = w.kept;
+    if (k) own = true;
+    if (own && (k || w.last)) writeKept(store, key, fits, k);
+  });
 }
 export function writeKept(store: TabStore | null, key: string, fits: string, k: Kept | null) {
   try {

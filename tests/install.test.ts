@@ -170,6 +170,11 @@ describe("a recipe that makes the image longer", () => {
     const out = await build(image, await longer(), rules);
     expect([out.length, toHex(out.slice(24))]).toEqual([40, "ffff03ffffff0405" + toHex(image.slice(12, 16)) + "06070809"]);
   });
+  it("a check may cover less than our bytes, as the KP3+'s recipe has it: the sums of the whole decide", async () => {
+    const r = await longer();
+    expect((await build(image, { ...r, edits: [{ ...r.edits[0]!, was: await was(8, 3) }, r.edits[1]!] }, rules)).length).toBe(40);
+    await expect(build(image, { ...r, edits: [{ ...r.edits[0]!, was: { ...(await was(8, 3)), sha256: "00" } }, r.edits[1]!] }, rules)).rejects.toThrow("nothing was made");
+  });
   it("refuses what doesn't fit, lies outside what was checked, or leaves a gap at the end", async () => {
     const r = await longer(), no = (x: Partial<Recipe>) => expect(build(image, { ...r, ...x }, rules)).rejects.toThrow("nothing was made");
     await no({ length: 39 });

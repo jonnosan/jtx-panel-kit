@@ -55,18 +55,20 @@ export async function build(stock: Uint8Array, r: Recipe, rules: Rules): Promise
     if (at < 0 || end > limit || rules.keep.some(([a, b]) => at < b && end > a)) throw new RecipeError();
     out.set(bytes, at);
   };
-  const check = async (w: Was, at: number, n: number) => {
-    // ours must lie inside what was checked, or the check says nothing about it
-    if (w.at < 0 || w.at + w.length > from.length || at < w.at || at + n > w.at + w.length || (await sha256(from.subarray(w.at, w.at + w.length))) !== w.sha256) throw new RecipeError();
+  const check = async (w: Was) => {
+    if (w.at < 0 || w.at + w.length > from.length || (await sha256(from.subarray(w.at, w.at + w.length))) !== w.sha256) throw new RecipeError();
   };
   for (const e of r.edits) {
     const now = fromHex(e.now);
-    if (e.was) await check(e.was, e.at, now.length);
+    if (e.was) await check(e.was);
     put(e.at, now, length);
   }
   let at = r.append?.padTo ?? length;
   for (const p of r.append?.pieces ?? []) {
-    if (typeof p !== "string") await check(p.was, p.from, p.length);
+    if (typeof p !== "string") {
+      await check(p.was);
+      if (p.from < p.was.at || p.from + p.length > p.was.at + p.was.length) throw new RecipeError(); // copied from what was checked
+    }
     const bytes = typeof p === "string" ? fromHex(p) : from.slice(p.from, p.from + p.length);
     put(at, bytes, length);
     at += bytes.length;

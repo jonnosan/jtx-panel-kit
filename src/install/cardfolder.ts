@@ -52,6 +52,13 @@ async function read(dir: FolderLike, name: string, largest: number): Promise<Uin
   if (!f.size) return null;
   return f.size > largest ? "large" : new Uint8Array(await f.arrayBuffer());
 }
+/** What went onto a card wrong, by us: not the owner's, so it isn't kept as if it were. */
+const spoiled: Uint8Array[] = [];
+class Spoiled extends Error {
+  constructor(readonly file: string) {
+    super(`${file} doesn't read back right`);
+  }
+}
 async function write(dir: FolderLike, name: string, bytes: Uint8Array, largest: number) {
   const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
   try {
@@ -62,7 +69,10 @@ async function write(dir: FolderLike, name: string, bytes: Uint8Array, largest: 
     throw e;
   }
   const back = await read(dir, name, largest);
-  if (!(back instanceof Uint8Array) || !same(back, bytes)) throw new Error(`${name} doesn't read back right`);
+  if (!(back instanceof Uint8Array) || !same(back, bytes)) {
+    if (back instanceof Uint8Array) spoiled.push(back);
+    throw new Spoiled(name);
+  }
 }
 /** `Old.bin`: `Old2.bin`, and so on. */
 const nth = (name: string, n: number) => (n > 1 ? name.replace(/(\.[^.]*)?$/, `${n}$1`) : name);
@@ -71,7 +81,8 @@ const nth = (name: string, n: number) => (n > 1 ? name.replace(/(\.[^.]*)?$/, `$
  *  file that is there and is none of them. `sure`: the owner has said that this folder is the card. */
 export async function putInFolder(dir: FolderLike, files: readonly [CardFile, ...CardFile[]], keep: string, rules: CardRules, sure = false): Promise<OnCard> {
   const { live: LIVE, largest } = rules, done: string[] = [], called = !dir.name || /^[\\/]$/.test(dir.name) ? "what you chose" : dir.name;
-  if (files[0].name !== LIVE || files.some((f) => !f.bytes.length || f.bytes.length > largest)) return { is: "bad", text: "The page's own data is damaged: load it again. Nothing was written." };
+  const lives = [keep, ...files.slice(1).map((f) => f.name)].some((n) => n.toLowerCase() === LIVE.toLowerCase());
+  if (lives || files[0].name !== LIVE || files.some((f) => !f.bytes.length || f.bytes.length > largest)) return { is: "bad", text: "The page's own data is damaged: load it again. Nothing was written." };
   try {
     const names: string[] = [];
     let top = false;
@@ -86,18 +97,19 @@ export async function putInFolder(dir: FolderLike, files: readonly [CardFile, ..
 
     const [live, ...rest] = files, there = await read(dir, LIVE, largest);
     if (there === "large") return { is: "bad", text: `${LIVE} on the card is too large to be firmware. Rename it, then choose the card again. Nothing was written.` };
+    const ours = (b: Uint8Array) => spoiled.some((s) => same(s, b));
     /** Under this name, or the next one that is free or holds the same already. Never over something else. */
     const beside = async (name: string, bytes: Uint8Array) => {
       for (let n = 1; n < 100; n++) {
         const as = nth(name, n), now = await read(dir, as, largest);
-        if (now === null) await write(dir, as, bytes, largest);
+        if (now === null || (now !== "large" && ours(now))) await write(dir, as, bytes, largest);
         else if (now === "large" || !same(now, bytes)) continue;
         return as;
       }
       throw new Error(`there are too many files called ${name}`);
     };
     let kept = "";
-    if (there && !files.some((f) => same(f.bytes, there))) {
+    if (there && !ours(there) && !files.some((f) => same(f.bytes, there))) {
       kept = await beside(keep, there);
       done.push(kept);
     }
@@ -111,7 +123,11 @@ export async function putInFolder(dir: FolderLike, files: readonly [CardFile, ..
       }
     };
     if (there) await more();
-    if (!there || !same(there, live.bytes)) await write(dir, LIVE, live.bytes, largest);
+    if (!there || !same(there, live.bytes)) {
+      const now = await read(dir, LIVE, largest);
+      if (there ? !(now instanceof Uint8Array) || !same(now, there) : now !== null) return { is: "bad", text: `The card has changed meanwhile. Its ${LIVE} wasn't touched. Choose the card again.${done.length ? ` On the card so far: ${done.join(", ")}.` : ""}` };
+      await write(dir, LIVE, live.bytes, largest);
+    }
     done.push(LIVE);
     if (!there) await more();
     // Nothing but firmware files: perhaps formatted, and then the card isn't to be ejected yet
@@ -120,6 +136,7 @@ export async function putInFolder(dir: FolderLike, files: readonly [CardFile, ..
   } catch (e) {
     const name = e instanceof Error ? e.name : "", why = e instanceof Error ? e.message : String(e);
     const on = done.length ? ` On the card so far: ${done.join(", ")}.` : "";
+    if (e instanceof Spoiled) return { is: "bad", text: `${e.file} went onto the card damaged.${e.file === LIVE ? " Don't put the card in the unit like this." : ""} Choose the card again: it is written once more. If it happens again, the card or its reader is failing.${on}` };
     if (name === "NotAllowedError" || name === "NoModificationAllowedError") return { is: "bad", text: `Writing there wasn't allowed. Choose the card again and allow it when the browser asks. If the card has a small lock, slide it open. On a Mac, look at System Settings > Privacy & Security > Files and Folders: the browser needs Removable Volumes.${on}` };
     if (name === "QuotaExceededError") return { is: "bad", text: `The card is full: ${rules.room} must be free.${on}` };
     return { is: "bad", text: `It didn't work: ${why}. Is the card still in? Choose it again: it goes on from what is there.${on}` };

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { readKept, type TabStore, Walk, type WalkStep, writeKept } from "../src/install/walk.js";
+import { keepWalk, readKept, type TabStore, Walk, type WalkStep, writeKept } from "../src/install/walk.js";
 
 const STEPS: WalkStep[] = [
   { id: "for-me", ticks: [{ id: "right-unit", text: "It is the right unit" }] },
@@ -13,7 +13,7 @@ let file = false, put = false, running = false;
 beforeEach(() => void (file = put = running = false));
 const make = (way = "install") => new Walk(way, STEPS, {
   lacks: (s, stands) => (s === "file" && !file ? ["Choose the file"] : s === "put" && !stands && !put ? ["Put it on the card"] : s === "flash" ? ["Say what it shows"] : []),
-  onlyNow: ["back-in"], ofTheUnit: ["small", "copied", "empty", "back-in"], until: "flash", running: () => running,
+  onlyNow: ["back-in"], ofTheUnit: ["small", "copied", "empty", "back-in"], until: "flash", standsAfter: "put", running: () => running,
 });
 const toPut = (w: Walk) => {
   w.tick("right-unit", true), w.next(), w.tick("small", true), w.tick("copied", true), w.next();
@@ -77,10 +77,67 @@ describe("steps an owner does by hand", () => {
     no.goOn();
     expect(no.at).toBe("put"); // not said: the card is asked about
   });
+  it("the owner's word counts only for what was brought about: kept before the card was written, it is written", () => {
+    for (const step of ["file", "put"]) {
+      const w = make(), k = { way: "install", step, ticks: ["right-unit", "small", "copied"] };
+      expect(w.mayStand(k)).toBe(false);
+      w.restore(k, true);
+      file = true;
+      w.goOn();
+      expect([w.stands, w.go("flash"), w.at, w.missing("put").length], step).toEqual([false, false, step, 2]);
+      file = false;
+    }
+  });
+  it("another unit after a reload: all that was said of the one before is asked again", () => {
+    const w = make();
+    w.restore({ way: "install", step: "flash", ticks: ["right-unit", "small", "copied"] }, true);
+    expect(w.at).toBe("file");
+    w.otherUnit();
+    expect([w.at, w.ticked("small"), w.ticked("copied"), w.stands, w.ticked("right-unit")]).toEqual(["card", false, false, false, true]);
+  });
+  it("another unit while the card is written: asked before the step is left", () => {
+    const w = make();
+    toPut(w);
+    running = true;
+    w.otherUnit();
+    running = false;
+    put = true;
+    w.tick("back-in", true);
+    expect([w.next(), w.at, w.ticked("small")]).toEqual([false, "card", false]);
+  });
+  it("on its own it goes on once, not again behind the owner's back, and not while something runs", () => {
+    const w = make();
+    w.restore({ way: "install", step: "flash", ticks: ["right-unit", "small", "copied"] }, false);
+    file = true;
+    running = true;
+    w.goOn();
+    expect(w.at).toBe("file");
+    running = false;
+    w.goOn();
+    put = true;
+    w.tick("back-in", true);
+    w.goOn();
+    expect(w.at).toBe("put");
+  });
+  it("a step that isn't there is a mistake of the page's", () => {
+    expect(() => new Walk("x", STEPS, { lacks: () => [], until: "fly" })).toThrow(RangeError);
+  });
+  it("looking at another way doesn't lose the one that was kept; getting on with it does", () => {
+    const s = store(), read = () => s.all.get("k");
+    writeKept(s, "k", "M1", { way: "back", step: "put", ticks: [] });
+    const before = read(), w = make(), off = keepWalk(w, s, "k", "M1");
+    w.tick("right-unit", true);
+    expect(read()).toBe(before);
+    w.next();
+    expect(read()).toContain('"way":"install"');
+    off();
+    w.back();
+    expect(read()).toContain('"step":"card"');
+  });
   it("nothing is kept at the first step and at the last", () => {
     const w = make();
     expect(w.kept).toBeNull();
-    const end = new Walk("x", STEPS.slice(0, 2), { lacks: () => [] });
+    const end = new Walk("x", STEPS.slice(0, 2), { lacks: () => [], until: "card" });
     end.tick("right-unit", true), end.next();
     expect([end.last, end.kept]).toEqual([true, null]);
   });

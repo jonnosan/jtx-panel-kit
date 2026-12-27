@@ -31,7 +31,11 @@
     "./view/*": "./src/view/*.tsx",
     "./app/*": "./src/app/*.tsx",
     "./style/*": "./src/style/*",
-    "./testing/*": "./src/testing/*.ts"
+    "./testing/*": "./src/testing/*.ts",
+    "./build/vite.mjs": {
+      "types": "./src/build/vite.d.mts",
+      "default": "./src/build/vite.mjs"
+    }
   },
   "files": [
     "src",

@@ -80,6 +80,28 @@ describe("the files on a card in this computer", () => {
   it("a file that doesn't read back right is not called good", async () => {
     const d = new Folder();
     d.spoil = "PyraOs.bin";
-    expect(await putInFolder(d, files, "x.bin", true)).toMatchObject({ is: "bad", text: expect.stringContaining("PyraOs.bin doesn't read back right") });
+    expect(await putInFolder(d, files, "x.bin", true)).toMatchObject({ is: "bad", text: expect.stringContaining("PyraOs.bin went onto the card damaged") });
+  });
+  it("damaged on the way: it says so, warns of the card, and the next time writes it anew instead of keeping it as the owner's", async () => {
+    for (const spoil of ["PyraOs.bin", "PyraOs-stock.bin"]) {
+      const d = new Folder("CARD", { "PyraOs.bin": OTHER });
+      d.spoil = spoil;
+      const r = await putInFolder(d, files, "PyraOs-old.bin", true);
+      expect([r.is, r.text.includes(`${spoil} went onto the card damaged`), r.text.includes("Don't put the card in the unit")]).toEqual(["bad", true, spoil === "PyraOs.bin"]);
+      d.spoil = "";
+      expect((await putInFolder(d, files, "PyraOs-old.bin", true)).is).toBe("done");
+      expect([[...d.on.keys()].sort(), same(d.get("PyraOs.bin"), OURS), same(d.get("PyraOs-stock.bin"), STOCK), same(d.get("PyraOs-old.bin"), OTHER)]).toEqual([["PyraOs-old.bin", "PyraOs-stock.bin", "PyraOs.bin"], true, true, true]);
+    }
+  });
+  it("a card that changed since it was looked at keeps its file", async () => {
+    const d = new Folder("CARD", { "PyraOs.bin": STOCK }), get = d.getFileHandle.bind(d);
+    d.getFileHandle = async (n, o) => (n === "PyraOs-stock.bin" && o?.create && d.on.set("PyraOs.bin", OTHER), get(n, o));
+    expect([(await putInFolder(d, files, "PyraOs-old.bin", true)).is, same(d.get("PyraOs.bin"), OTHER)]).toEqual(["bad", true]);
+  });
+  it("names in the device's data that would lead one file over another are refused", async () => {
+    for (const keep of ["PyraOs.bin", "PYRAOS.BIN"]) {
+      const d = new Folder("CARD", { "PyraOs.bin": OTHER });
+      expect([(await putInFolder(d, files, keep, true)).is, d.order]).toEqual(["bad", []]);
+    }
   });
 });

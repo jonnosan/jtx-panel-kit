@@ -61,4 +61,23 @@ describe("an STM32 in its update mode", () => {
     expect(did).toEqual(["open", "close"]);
     await expect(openDfu(usb(null), words)).rejects.toThrow("Nothing was chosen.");
   });
+  it("one job at a time, no request after it was closed, and only where the chip has flash", async () => {
+    const c = new FakeChip(noise(300_001, 6)), slow = () => new Promise((r) => setTimeout(r, 1)), a = c.dfu(slow), b = c.dfu(slow);
+    const first = a.erase(FLASH + 0x8000);
+    await expect(b.erase(FLASH + 0xc000)).rejects.toThrow("busy with another job");
+    await first;
+    for (const at of [FLASH + 7, 0x100000000 + FLASH, NaN, 0]) await expect(a.erase(at)).rejects.toThrow("nothing was erased");
+    await expect(a.write(FLASH + 0x100000 - 10, noise(20, 1))).rejects.toThrow("nothing was written");
+    expect(c.erased).toEqual([FLASH + 0x8000]);
+    const going = a.write(FLASH + 0x8000, noise(9000, 2));
+    a.end();
+    await expect(going).rejects.toThrow("closed");
+    await b.erase(FLASH + 0x8000); // the other can go on
+  });
+  it("a chip still erasing for a page that is gone is waited for", async () => {
+    const c = new FakeChip(noise(100, 7)), setup = (request: number, value = 0) => ({ requestType: "class" as const, recipient: "interface" as const, request, value, index: 0 });
+    await c.controlTransferOut(setup(1), Uint8Array.of(0x41, 0, 0x80, 0, 8));
+    await c.controlTransferIn(setup(3), 6); // busy now
+    expect((await c.dfu().read(FLASH, 10)).length).toBe(10);
+  });
 });
