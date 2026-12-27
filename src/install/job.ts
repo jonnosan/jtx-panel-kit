@@ -10,6 +10,7 @@
  *  clear it, or lead to the unit's power being cut. A demo unit's troubles are never mixed with a real unit's (`use`). */
 import { KeepAwake, warnOnLeave } from "../core/guards.js";
 import { keep, kept } from "../core/store.js";
+import { later } from "../core/timer.js";
 import type { Outcome, Watch } from "./send.js";
 
 type Failed = Extract<Outcome, { is: "failed" }>;
@@ -17,12 +18,12 @@ export type SendState =
   | { is: "none" }
   | { is: "running"; confirmed: number; of: number }
   | Extract<Outcome, { is: "done" }>
-  | (Failed & { /** its owner has said that this did not end well */ ended?: boolean; /** not sent: another tab is sending */ elsewhere?: boolean });
+  | (Failed & { /** its owner has said that this did not end well */ ended?: boolean; /** nothing was sent: another tab is sending, or the browser can't say */ refused?: "tab" | "browser"; /** from a page that is gone: closed or loaded again in the last part */ cutOff?: boolean });
 export type Mark = "written" | "last" | "sent";
 
 interface LocksLike {
-  request(name: string, opts: { ifAvailable?: boolean; mode?: "exclusive" | "shared" }, fn: (lock: unknown) => Promise<unknown>): Promise<unknown>;
-  query?(): Promise<{ held?: { name?: string }[] }>;
+  request(name: string, opts: { ifAvailable?: boolean }, fn: (lock: unknown) => Promise<unknown>): Promise<unknown>;
+  query?(): Promise<{ held?: { name?: string; mode?: string }[] }>;
 }
 export interface JobOptions {
   /** the name of this unit in this browser: for the mark and the lock */
@@ -39,6 +40,7 @@ export interface JobOptions {
   locks?: LocksLike | null;
 }
 export const BUSY_TAB = "Another tab of this page is sending a firmware. Nothing was sent from here.";
+const LOOK_MS = 1000;
 const CUT_OFF = "The page was closed or loaded again while the last part was on its way.";
 
 export class SendJob {
@@ -50,6 +52,7 @@ export class SendJob {
   private real = true;
   /** whether other tabs have been looked for since the page was loaded */
   private looked = false;
+  private looks = 0;
   /** the real unit's mark, for a browser that keeps nothing */
   private memory: Mark | null = null;
   private stored = true;
@@ -60,6 +63,8 @@ export class SendJob {
   private readonly awake: Pick<KeepAwake, "start" | "stop">;
   private readonly key: string;
   private readonly lock: string;
+  /** changes whenever a tab begins or ends, so that the others look: a mark that is there already tells them nothing */
+  private readonly news: string;
   private readonly locks: LocksLike | null;
   /** resolves once other tabs have been looked for and what they left is known */
   readonly ready: Promise<void>;
@@ -68,13 +73,15 @@ export class SendJob {
     this.awake = o.awake ?? new KeepAwake();
     this.key = `${o.name}:half-written`;
     this.lock = `${o.name}:send`;
+    this.news = `${o.name}:sending`;
     const locks = o.locks === undefined ? ((globalThis.navigator as unknown as { locks?: LocksLike } | undefined)?.locks ?? null) : o.locks;
     this.locks = locks?.request ? locks : null;
     this.ready = this.look();
     globalThis.addEventListener?.("storage", (e) => {
       const k = (e as StorageEvent).key;
-      if (k === this.key || k === null) void this.look();
+      if (k === this.key || k === this.news || k === null) void this.look();
     });
+    globalThis.document?.addEventListener?.("visibilitychange", () => void (document.visibilityState === "visible" && this.look()));
   }
 
   // ---- what is remembered
@@ -97,7 +104,7 @@ export class SendJob {
   }
   /** The same, and it is over: the page may say that the unit won't start, and offer to bring it back. */
   get broke() {
-    return this.hurt && !this.held && !this.running && (!this.real || (this.looked && !this.elsewhere));
+    return this.mark === "written" && !this.held && !this.running && (!this.real || (this.looked && !this.elsewhere));
   }
   /** Everything went to a unit that says nothing by itself: ask it. */
   get unasked() {
@@ -105,28 +112,27 @@ export class SendJob {
   }
 
   // ---- other tabs
-  /** Is another tab sending? If so, wait until it lets go, then see what it left. */
+  /** Is another tab sending, and what have the others left? While one is, it is asked again every second: nothing is waited for with a
+   *  lock of our own, which would stand in the way of a tab that wants to send. */
   private async look(): Promise<void> {
+    const turn = ++this.looks;
     let there = false;
     try {
-      there = !!(await this.locks?.query?.())?.held?.some((l) => l.name === this.lock);
+      there = !!(await this.locks?.query?.())?.held?.some((l) => l.name === this.lock && l.mode !== "shared");
     } catch {
       /* no answer: taken as nobody */
     }
+    if (turn !== this.looks) return; // a later look knows better
     if (this.running || this.letGo) there = false; // it is this tab's own
-    const was = this.elsewhere;
     this.elsewhere = there;
     this.looked = true;
-    if (there && !was)
-      void this.locks?.request(this.lock, { mode: "shared" }, async () => undefined).catch(() => undefined).then(() => {
-        this.elsewhere = false;
-        return this.look();
-      });
-    if (!there && this.real && this.mark === "last" && this.state.is === "none") {
-      // the page that sent is gone: its owner still has to be told to leave the power on
-      this.set({ is: "failed", confirmed: this.o.blocks - 1, written: true, stopped: false, keepOn: true, why: CUT_OFF });
+    if (there) later(() => void this.look(), LOOK_MS);
+    const last = this.real && !there && this.mark === "last";
+    if (last && !this.running && !this.held) {
+      // the page that sent is gone, whatever this one showed until now: its owner still has to be told to leave the power on
+      this.set({ is: "failed", confirmed: this.o.blocks - 1, written: true, stopped: false, keepOn: true, cutOff: true, why: CUT_OFF });
       this.o.restored?.();
-    } else if (this.held && !this.letGo && this.real && this.mark !== "last") this.set({ is: "none" }); // its owner has said so in another tab
+    } else if (this.held && !this.letGo && this.real && !last) this.set({ is: "none" }); // its owner has said so in another tab
     else this.o.tell();
   }
   /** The lock, or null if another tab has it. Rejects if the browser can't say. */
@@ -162,7 +168,11 @@ export class SendJob {
     this.state = s;
     if (this.real && (this.running || this.held)) this.unwarn ??= warnOnLeave();
     else (this.unwarn?.(), (this.unwarn = null));
-    if (!this.running && !this.held) (this.letGo?.(), (this.letGo = null)); // other tabs wait as long as the power must stay on
+    if (!this.running && !this.held && this.letGo) {
+      this.letGo(); // not before: other tabs wait as long as the power must stay on
+      this.letGo = null;
+      keep(this.news, null);
+    }
     this.o.tell();
   }
   /** Forget the last attempt's outcome (not what it did to the unit). */
@@ -177,14 +187,16 @@ export class SendJob {
     const stopper = (this.stopper = new AbortController());
     this.stopping = false;
     this.set({ is: "running", confirmed: 0, of: this.o.blocks }); // at once: a second click must find it running
-    const nothing = (why: string, more: { elsewhere?: boolean } = {}) => this.set({ is: "failed", confirmed: 0, written: false, stopped: false, why, ...more });
+    const nothing = (why: string, refused: "tab" | "browser") => this.set({ is: "failed", confirmed: 0, written: false, stopped: false, why, refused });
     if (this.real) {
       try {
         this.letGo = await this.take();
       } catch (e) {
-        return nothing(`The browser couldn't tell whether another tab is sending. Nothing was sent: load the page again. (${(e as Error).message})`);
+        return nothing(`The browser couldn't tell whether another tab is sending. Nothing was sent: load the page again. (${(e as Error).message})`, "browser");
       }
-      if (!this.letGo) return (nothing(BUSY_TAB, { elsewhere: true }), void this.look());
+      if (!this.letGo) return (nothing(BUSY_TAB, "tab"), void this.look());
+      this.elsewhere = false;
+      keep(this.news, `${Date.now()} ${Math.random()}`);
     }
     await this.go(send, keepOnFrom, stopper);
   }
@@ -238,10 +250,10 @@ export class SendJob {
     this.o.tell();
     return this.mark === null;
   }
-  /** Its owner says what the unit showed in the end. */
-  release(well: boolean) {
+  /** Its owner says what the unit showed in the end; "starts": it is in normal use already. */
+  release(well: boolean | "starts") {
     if (this.state.is !== "failed" || !this.held) return;
     this.mark = well ? null : "written";
-    this.set(well ? { is: "done" } : { ...this.state, keepOn: false, ended: true });
+    this.set(well === "starts" ? { is: "none" } : well ? { is: "done" } : { ...this.state, keepOn: false, ended: true });
   }
 }

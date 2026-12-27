@@ -3,6 +3,7 @@ import { BUSY_TAB, SendJob, type JobOptions } from "../src/install/job.js";
 import type { Outcome, Watch } from "../src/install/send.js";
 
 const store = new Map<string, string>();
+const marked = () => Number(store.has("box:half-written"));
 const was = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
 beforeEach(() => {
   store.clear();
@@ -27,7 +28,7 @@ describe("one firmware on its way", () => {
   });
   it("the mark is there before the block that may erase goes out, and a reload finds it", async () => {
     const j = make(), marks: number[] = [];
-    await j.run(upTo(5, bad(5), (k) => marks.push(store.size)));
+    await j.run(upTo(5, bad(5), () => marks.push(marked())));
     expect(marks).toEqual([0, 0, 1, 1, 1]); // three confirmed: the fourth, block 3, is next
     expect([j.hurt, j.unhurt, make().hurt]).toEqual([true, false, true]);
     const next = make();
@@ -44,7 +45,7 @@ describe("one firmware on its way", () => {
   });
   it("a unit that writes only at the end is marked only for the last block; stopped before it, nothing was written", async () => {
     const j = make({ firstWritten: Infinity }), marks: number[] = [];
-    await j.run(upTo(9, bad(9, { written: false, stopped: true }), () => marks.push(store.size)));
+    await j.run(upTo(9, bad(9, { written: false, stopped: true }), () => marks.push(marked())));
     expect([marks.lastIndexOf(0), marks.at(-1), j.hurt, store.size]).toEqual([7, 1, false, 0]);
   });
   it("the demo unit's troubles aren't the real one's, nor the other way round", async () => {
@@ -129,10 +130,12 @@ describe("one firmware on its way", () => {
 
   /** The browser's locks, for several "tabs" at once. */
   const tabs = () => {
-    let held = false;
+    let held = false, asked = 0;
     const wait: (() => void)[] = [];
     return {
-      query: async () => ({ held: held ? [{ name: "box:send" }] : [] }),
+      get asked() { return asked; },
+      shared: false,
+      query: async function () { asked++; return { held: [...(held ? [{ name: "box:send", mode: "exclusive" }] : []), ...(this.shared ? [{ name: "box:send", mode: "shared" }] : [])] }; },
       request: async (_n: string, o: { ifAvailable?: boolean }, fn: (l: unknown) => Promise<unknown>) => {
         if (held && o.ifAvailable) return fn(null);
         while (held) await new Promise<void>((r) => wait.push(r));
@@ -142,6 +145,8 @@ describe("one firmware on its way", () => {
     };
   };
   const settle = () => new Promise((r) => setTimeout(r, 5));
+  /** the other tabs look again every second */
+  const second = () => new Promise((r) => setTimeout(r, 1100));
   const sending = (j: SendJob, blocks: number, keepOnFrom?: number) => {
     let end: (o: Outcome) => void = () => undefined;
     const run = j.run(async (w) => { for (let k = 1; k <= blocks; k++) w.progress?.(k, 10); return new Promise<Outcome>((r) => (end = r)); }, keepOnFrom);
@@ -155,12 +160,12 @@ describe("one firmware on its way", () => {
     expect([b.elsewhere, b.hurt, b.broke]).toEqual([true, true, false]);
     let ran = false;
     await b.run(async () => ((ran = true), { is: "done" }));
-    expect([ran, b.state]).toEqual([false, { is: "failed", confirmed: 0, written: false, stopped: false, elsewhere: true, why: BUSY_TAB }]);
+    expect([ran, b.state]).toEqual([false, { is: "failed", confirmed: 0, written: false, stopped: false, refused: "tab", why: BUSY_TAB }]);
     b.reset();
-    expect([await b.runs(), store.size]).toEqual([false, 1]);
+    expect([await b.runs(), marked()]).toEqual([false, 1]);
     s.end(bad(5));
     await s.run;
-    await settle();
+    await second();
     expect([a.broke, b.elsewhere, b.broke]).toEqual([true, false, true]);
   });
   it("as long as the power must stay on, the other tabs wait", async () => {
@@ -172,8 +177,43 @@ describe("one firmware on its way", () => {
     await b.ready;
     expect([a.held, b.elsewhere]).toEqual([true, true]);
     a.release(true);
-    await settle();
+    await second();
     expect([b.elsewhere, b.broke, store.size]).toEqual([false, false, 0]);
+  });
+  it("a retry is told to tabs that knew of the broken attempt already", async () => {
+    const heard: string[] = [], ls = globalThis.localStorage as unknown as { setItem(k: string, v: string): void }, set = ls.setItem;
+    ls.setItem = (k, v) => ((store.get(k) !== v && heard.push(k)), set(k, v)); // the browser tells other tabs only of a value that changed
+    const j = make({ locks: tabs() });
+    await j.run(upTo(5, bad(5)));
+    heard.length = 0;
+    await j.run(upTo(5, bad(5)));
+    expect(heard).toEqual(["box:sending"]);
+  });
+  it("a tab that shows an outcome of its own still takes over the power warning of one that died", async () => {
+    const b = make();
+    await b.ready;
+    await b.run(upTo(10, { is: "done" }));
+    store.set("box:half-written", "last");
+    b.use(true); // looks again
+    await settle();
+    expect([b.held, b.broke, b.state]).toEqual([true, false, expect.objectContaining({ cutOff: true })]);
+    b.release("starts");
+    expect([b.state, b.hurt, store.size]).toEqual([{ is: "none" }, false, 0]);
+  });
+  it("another tab's shared lock is nobody sending, and looking doesn't spin", async () => {
+    const locks = tabs();
+    locks.shared = true;
+    const j = make({ locks });
+    await second();
+    expect([j.elsewhere, locks.asked]).toEqual([false, 1]);
+    const a = make({ locks }), s = sending(a, 5);
+    await settle();
+    const before = locks.asked, b = make({ locks });
+    await second();
+    expect(b.elsewhere).toBe(true);
+    expect(locks.asked - before).toBeLessThanOrEqual(3);
+    s.end(bad(5));
+    await s.run;
   });
   it("an attempt that broke in another tab since still stands when this one's ends before writing", async () => {
     const a = make(), b = make();

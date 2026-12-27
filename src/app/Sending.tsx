@@ -38,10 +38,10 @@ export function Sending({ job, of, ready, label, send, stopMeans, none, running,
         {s.is === "done" && <p class="good">✓ {done}</p>}
         {s.is === "failed" && job.held && (
           <div class="warn" id="keep-on"><p class="bad">{s.why}</p>{held?.why ?? <p><b>Leave the unit's power on.</b> It may still be writing. Wait five minutes, then say what it did.</p>}
-            <div class="row"><button class="main" id="held-end" onClick={() => job.release(true)}>{held?.well ?? "It finished"}</button><button id="held-else" onClick={() => job.release(false)}>{held?.else ?? "Five minutes have passed, and it hasn't"}</button></div></div>
+            <div class="row"><button class="main" id="held-end" onClick={() => job.release(true)}>{held?.well ?? "It finished"}</button><button id="held-else" onClick={() => job.release(false)}>{held?.else ?? "Five minutes have passed, and it hasn't"}</button>{s.cutOff && <button id="held-starts" onClick={() => job.release("starts")}>It starts normally</button>}</div></div>
         )}
-        {s.is === "failed" && !job.held && (s.elsewhere
-          ? <div id="elsewhere"><p class="bad">{s.why}</p><p><b>Leave the unit's power on:</b> that tab may be writing to it. Go on there.</p><button id="elsewhere-ok" onClick={() => job.reset()}>Close this</button></div>
+        {s.is === "failed" && !job.held && (s.refused
+          ? <div id="elsewhere"><p class="bad">{s.why}</p><p>{s.refused === "browser" ? <>If another tab of this page is open, look there first. <b>Leave the unit's power on</b> until you know that none is sending.</> : job.elsewhere ? <><b>Leave the unit's power on:</b> that tab may be writing to it. Go on there.</> : "That tab isn't sending any more. Look there how it ended."}</p><button id="elsewhere-ok" onClick={() => job.reset()}>Close this</button></div>
           : failed(s))}
       </div>
     </>
