@@ -1,5 +1,5 @@
 // A new panel, from the kit's example: a repo of its own that passes its typecheck, its tests, its build and the walk in Chrome before anything is
-// written by hand.
+// written by hand, all but one row: C25 fails until the last of the example (EXAMPLE.BIN, example.com, a USB vendor of 0) has given way to the device's own.
 //
 //     node tools/new-panel.mjs NAME "Device name" [--dir PATH] [--accent "#8ab4ff"] [--maker "Maker"] [--link]
 //
@@ -50,6 +50,10 @@ mkdirSync(dirname(dir), { recursive: true });
 cpSync(from, dir, { recursive: true, filter: (f) => !LEAVE.has(f.slice(from.length + 1)) && !f.endsWith(".DS_Store") });
 const each = (d) => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? each(join(d, f)) : [join(d, f)]));
 for (const f of each(dir)) if (TEXT.test(f)) writeFileSync(f, readFileSync(f, "utf8").replace(find, (x) => WORDS[x]));
+// the example may stay an example; a panel may not
+const list = join(dir, "checklist.json"), all = readFileSync(list, "utf8"), own = all.replace(/"C25": "[^"]*"/, "").replace(/\{\s*\}/, "{}");
+if (own === all || Object.keys(JSON.parse(own).excused).length) throw new Error("example/checklist.json excuses another row than C25, or none");
+writeFileSync(list, own);
 writeFileSync(join(dir, "LICENSE"), readFileSync(join(KIT, "LICENSE"), "utf8"));
 
 // the kit's own versions of everything, so that a panel is built with what the kit was tested with
@@ -57,7 +61,7 @@ const kit = json(join(KIT, "package.json")), lock = json(join(KIT, "package-lock
 const head = { name, version: "0.1.0" }, deps = { "jtx-panel-kit": `${HOME}#${commit}`, preact: kit.dependencies.preact };
 write(join(dir, "package.json"), {
   ...head, private: true, description: `Firmware and browser panel for the ${device}.`, license: "MIT", author: "Jonno Downes", type: "module",
-  scripts: { dev: "vite", build: "npm run typecheck && vite build", test: "vitest run", typecheck: "tsc --noEmit -p .", walk: "npm run build && node node_modules/jtx-panel-kit/src/testing/checklist.mjs" },
+  scripts: { dev: "vite", build: "npm run typecheck && vite build", test: "vitest run", typecheck: "tsc --noEmit -p .", recipe: "node firmware/build.mjs", walk: "npm run build && node node_modules/jtx-panel-kit/src/testing/checklist.mjs" },
   dependencies: deps, devDependencies: kit.devDependencies,
 });
 const packages = { ...lock.packages, "": { ...head, license: "MIT", dependencies: deps, devDependencies: kit.devDependencies }, "node_modules/jtx-panel-kit": lockEntry(commit) };
@@ -74,5 +78,8 @@ console.log(`
 ${linked ? "" : "  npm ci\n"}  npm run typecheck && npm test && npm run walk
 
 Then, in this order: src/device.ts and src/demo.ts (the messages, and a pretend unit that behaves as the real one does, with sound if it makes any),
-src/panel.json (drawn from photos), firmware/ and src/install.ts, src/words.tsx, INSTALL.md, README.md, src/claims.ts. The page still speaks of an
-invented device: ${maker === "Example Instruments" ? '"Example Instruments", ' : ""}EXAMPLE.BIN and example.com must be gone before anybody sees it.`);
+src/panel.json (drawn from photos), firmware/ and src/pretend.ts and src/install.ts, src/words.tsx, INSTALL.md, README.md, src/claims.ts, and \`THIS\` at the
+top of tests/page.test.ts. The README of the kit lists them (D1 to D9).
+
+One row of the walk fails until the page is this device's own: C25, which names every place where ${maker === "Example Instruments" ? '"Example Instruments", ' : ""}EXAMPLE.BIN, example.com and the
+USB vendor 0 still stand. It can't know the rest: the display's texts, the SysEx header, the CC table, the keys of the update mode.`);

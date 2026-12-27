@@ -1,7 +1,11 @@
 /** DEVICE FILE: the messages. Everything that goes to the unit or comes from it, and what it means in words. Nothing else on the page makes a message.
  *
  *  The Example Box has firmware of ours in it that answers SysEx: a ping, and reading or calling into its memory (the kit's four-command `Monitor`).
- *  Knobs are ordinary controllers, notes ordinary notes. A device with commands of its own has its codec here instead. */
+ *  Knobs are ordinary controllers, notes ordinary notes.
+ *
+ *  A firmware with commands of its own takes `Frames` (jtx-panel-kit/core/frames, with an example at its top) in place of `Monitor`. Then these are
+ *  written anew, and nothing else on the page knows the difference: here `monitor`, `AT`, `ping`, `readMessage` and `readFace`, `keyMessage` and `called`,
+ *  and the SysEx half of `describe`; in demo.ts `answer`. The tests use `ping`, `readMessage`, `keyMessage` and `describe` by these names. */
 import { Monitor } from "jtx-panel-kit/core/monitor";
 import type { Describe } from "jtx-panel-kit/core/log";
 import type { Exchange } from "jtx-panel-kit/core/session";
@@ -51,14 +55,15 @@ export const ping = {
 };
 
 // ---- what goes out
+export const readMessage = monitor.encode({ op: "peek", address: AT.face, length: AT.faceLength });
 export async function readFace(x: Exchange): Promise<Face> {
-  const b = await x(monitor.encode({ op: "peek", address: AT.face, length: AT.faceLength }), (m) => {
+  const b = await x(readMessage, (m) => {
     const r = monitor.decodeReply(m);
     return r?.op === "peek" && r.address === AT.face && r.data.length === AT.faceLength ? r.data : undefined;
   });
   return faceOf(b);
 }
-const keyMessage = (code: number, down: boolean) => monitor.encode({ op: "call", address: down ? AT.down : AT.up, args: [code] });
+export const keyMessage = (code: number, down: boolean) => monitor.encode({ op: "call", address: down ? AT.down : AT.up, args: [code] });
 const called = (m: Uint8Array) => (monitor.decodeReply(m)?.op === "call" ? true : undefined);
 /** How one key goes down and up. `sendNow` waits for nothing: the tab is closing. */
 export const keySender = (sendNow: (m: Uint8Array) => boolean): KeySender => ({

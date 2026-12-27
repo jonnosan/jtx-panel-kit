@@ -24,5 +24,6 @@
 .keyboard .black { position: absolute; z-index: 1; right: -31%; top: 0; width: 62%; height: 60%; background: #26272b; color: #aaa79f; border-color: #17181b; border-radius: 0 0 5px 5px; }
 .keyboard button[aria-pressed="true"] { background: var(--accent); color: var(--onaccent); }
 @media (max-width: 520px) { .keyboard { height: 130px; } .slotkey:nth-child(n+9) { display: none; } .keyboard .slotkey:nth-child(8) .black { display: none; } .keyboard span { display: none; } }
+button[data-note] { touch-action: none; user-select: none; -webkit-user-select: none; }
 table + p, .caption + .card { margin-top: 12px; }
 .picture { opacity: .9; } @media (max-width: 760px) { .picture { display: none; } }

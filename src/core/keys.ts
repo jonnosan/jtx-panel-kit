@@ -29,6 +29,7 @@ import { NoAnswer, Refused, type Exchange, type Session } from "./session.js";
 import { later, sleep } from "./timer.js";
 
 export interface KeySender {
+  /** Sends one key's down and waits for the unit's answer to it (`x(message, match)`): what it resolves to isn't looked at */
   down(x: Exchange, code: number): Promise<unknown>;
   /** `NoAnswer` from it: the key may still be down, and the up is sent again when the unit answers. A sender that never sends an up twice
    *  throws another error, with what the page is to say, once it has sent it; until then `NoAnswer` is right for it too. */

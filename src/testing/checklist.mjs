@@ -10,9 +10,12 @@
 //     "unit": "src/demo.ts#DemoUnit"    its demo unit: a class whose `new` without arguments has our firmware (send, listen, start)
 //     "port": "Example Box"             what the unit's MIDI port is called
 //     "hold": [{ "key": "KeyD" or "press": ".panel [data-code='2']", "shift": true, "tab": "play", "down": "^90", "up": "^80" }]
-//                                       what the page can hold down, and the messages (hex, a regular expression) that begin and end it
-//     "firmware": { "practise": "#fw-demo", "pull": "#fw-accident", "back": "#way-off", "steps": { "find": ["#fw-find"] } }
-//                                       only what differs from this. `steps`: what to click in a step that doesn't open by its boxes and buttons alone
+//                                       what the page can hold down, and the messages (hex, a regular expression) that begin and end it. `shift`: with
+//                                       Shift it stays down when the hand goes, until Disconnect or the page's end
+//     "firmware": { "practise": "#fw-demo", "pull": "#fw-accident", "back": "#way-off", "steps": { "find": ["#fw-find"] },
+//                   "shut": ["backup"], "open": { "own": "why this step asks for nothing" } }
+//                                       only what differs from this. `steps`: what to click in a step that doesn't open by its boxes and buttons alone.
+//                                       The steps risk, own, file, find and send must begin with Next shut. `shut`: these too; `open`: this one needn't
 //     "excused": { "C18": "why this row can't be on this page" }
 //                                       anything else that is missing fails
 import { spawnSync } from "node:child_process";

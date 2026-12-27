@@ -3,7 +3,7 @@
  *  that can be held (latched), never for a momentary key or pad. Codes the data file refuses are drawn out of reach, with why. */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { BAND, pathOf, type Pixels } from "../core/pixels.js";
-import type { Action, Button, Control, Encoder, Fixed, Key, Knob, Light, Pad, PanelData, PixelScreen, Screen, Switch, Touch, Wheel } from "./types.js";
+import type { Action, Button, Control, Encoder, Fixed, Key, Knob, Light, Pad, PanelData, PixelScreen, Screen, Shape, Switch, Touch, Wheel } from "./types.js";
 
 interface Props {
   data: PanelData;
@@ -46,6 +46,12 @@ export function lightOf(c: Light, p: Pick<Props, "lights" | "lamps">) {
 /** What a screen reader says of it. */
 const litWord = (c: Light, l: { level: number } | null) => (l ? (c.lamp !== undefined && l.level < 0.8 ? ", dimly lit" : ", lit") : "");
 const enter = (e: KeyboardEvent) => e.key === "Enter" || e.key === " ";
+/** What is under a hand is let go of when the drawing goes (the tab changes by Back, say): the hand's own "up" is never heard then. */
+function useGone(letGo: () => void) {
+  const now = useRef(letGo);
+  now.current = letGo;
+  useEffect(() => () => now.current(), []);
+}
 
 export function Panel(p: Props) {
   const [x, y, w, h] = p.data.view;
@@ -65,7 +71,7 @@ export function Panel(p: Props) {
     <svg class={`panel ${p.linked ? "" : "unlinked"}`} viewBox={`${x} ${y} ${w} ${h}`} role="group" aria-label={`${p.data.device} front panel`}>
       {p.data.shapes.map((s) =>
         s.look === "lamp"
-          ? <circle key={`${s.x},${s.y}`} class="shape lamp" cx={s.x + s.w / 2} cy={s.y + s.h / 2} r={s.w / 2} />
+          ? <LampView key={`${s.x},${s.y}`} s={s} p={p} />
           : s.look === "band"
           ? <path key="band" class="shape band" d={`M${s.x} ${s.y + s.h}V${s.y + s.r}a${s.r} ${s.r} 0 0 1 ${s.r} ${-s.r}h${s.w - 2 * s.r}a${s.r} ${s.r} 0 0 1 ${s.r} ${s.r}V${s.y + s.h}Z`} />
           : <rect key={`${s.x},${s.y}`} class={`shape ${s.look}`} x={s.x} y={s.y} width={s.w} height={s.h} rx={s.r} {...(s.fill ? { fill: s.fill } : {})} />,
@@ -75,6 +81,17 @@ export function Panel(p: Props) {
       ))}
       {p.data.controls.map(one)}
     </svg>
+  );
+}
+
+/** A light that belongs to no control. */
+function LampView({ s, p }: { s: Shape; p: Props }) {
+  const l = lightOf(s, p), at = { cx: s.x + s.w / 2, cy: s.y + s.h / 2 };
+  return (
+    <>
+      <circle class="shape lamp" {...at} r={s.w / 2} {...(s.label ? { role: "img", "aria-label": `${s.label}${litWord(s, l) || ", dark"}` } : {})} />
+      {l && <><circle {...at} r={s.w * 0.75} fill={l.color} opacity={0.3 * l.level} pointer-events="none" /><circle class="glow" {...at} r={s.w / 2} fill={l.color} opacity={l.level} pointer-events="none" /></>}
+    </>
   );
 }
 
@@ -182,6 +199,7 @@ function ButtonView({ c, p }: { c: Button; p: Props }) {
   const stop = () => {
     if (hold.current.timer) clearTimeout(hold.current.timer);
   };
+  useGone(stop);
   const key = c.shape === "key";
   return (
     <g
@@ -234,6 +252,7 @@ function PadView({ c, p }: { c: Pad; p: Props }) {
     down.current = on;
     p.act(c.id, { do: on ? "down" : "up" });
   };
+  useGone(() => press(false));
   const mid = c.x + c.size / 2, under = c.y + c.size + 32, half = c.label.length * 8.2;
   return (
     <g
@@ -287,6 +306,7 @@ function KeyView({ c, p }: { c: Key; p: Props }) {
     down.current = on;
     p.act(c.id, on ? { do: "down", latch: shift } : { do: "up" });
   };
+  useGone(() => set(false));
   const name = c.name ?? c.label.replace("/\n", "/").replace("\n", " ");
   const said = `${name}${c.look === "pad" ? " pad" : ""}${why ? ` (not sent: ${why})` : ""}${litWord(c, l)}${c.untested ? ", untested on a unit" : ""}`;
   const lines = c.label.split("\n");
@@ -425,6 +445,7 @@ function EncoderView({ c, p }: { c: Encoder; p: Props }) {
     if (down.current) press(false);
     else if (click && d && !d.moved && clicks) p.act(c.id, { do: "press" });
   };
+  useGone(() => end(false));
   const name = c.name ?? c.label;
   const state = p.pressed?.(c) ?? null;
   return (
@@ -530,6 +551,7 @@ function TouchView({ c, p }: { c: Touch; p: Props }) {
     on.current = false;
     p.act(c.id, { do: "lift" });
   };
+  useGone(lift);
   const said = at ? `X ${at.x}, Y ${at.y}` : (c.hint ?? "");
   return (
     <g

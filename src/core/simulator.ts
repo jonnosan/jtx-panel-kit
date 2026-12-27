@@ -16,6 +16,8 @@ export abstract class Simulator implements Port {
 
   /** One pass of the unit's main loop. */
   protected abstract loop(): void;
+  /** What the unit says to a whole SysEx message, or null: it says nothing (not for it, or no firmware of ours). `answerMonitor` below does it for the
+   *  four-command monitor; for commands of its own see core/frames. */
   protected abstract answer(message: Uint8Array): Uint8Array | null;
   /** Notes and controllers: they act at once. */
   protected abstract short(message: Uint8Array): void;

@@ -8,5 +8,13 @@ export interface Claim {
   how: string;
 }
 export type Claims = Readonly<Record<string, Claim>>;
-/** As README rows, so that a test can hold the README to the table. */
+/** As README rows. A test holds the README to them: `expect(claimRowsIn(readme)).toEqual(claimRows(CLAIMS))`. */
 export const claimRows = (c: Claims) => Object.values(c).map((x) => `| ${x.part} | ${x.unit ? "yes" : "no"} | ${x.how} |`);
+/** The rows of the table of claims in a README, all of them and no other table's: so that a row that the page doesn't make is found too. Throws if there
+ *  is no such table, or more than one. */
+export function claimRowsIn(readme: string): string[] {
+  const lines = readme.split(/\r?\n/), heads = lines.flatMap((l, i) => (/^\|\s*Part\s*\|\s*On a real unit\s*\|\s*How\s*\|/.test(l) ? [i] : []));
+  if (heads.length !== 1) throw new Error(`${heads.length} tables begin "| Part | On a real unit | How |": there must be one`);
+  const rows = lines.slice((heads[0] ?? 0) + 2), end = rows.findIndex((l) => !l.startsWith("|"));
+  return end < 0 ? rows : rows.slice(0, end);
+}

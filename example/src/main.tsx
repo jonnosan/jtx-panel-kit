@@ -1,5 +1,11 @@
-/** The page. The frame, the installer's steps, the log and Help are the kit's (app/panel); this hands it what is the device's. A tab of your own:
- *  `tabs: [{ id: "sounds", name: "Sounds", View: Sounds }]`. A firmware that goes in another way: `Firmware: YourView` in place of `install`. */
+/** The page. The frame, the installer's steps, the log and Help are the kit's (app/panel); this hands it what is the device's.
+ *
+ *  A tab of your own: `tabs: [{ id: "sounds", name: "Sounds", View: Sounds }]`. In it, keep off the names that the kit uses. Ids: none that begins with
+ *  `step-` or `tab-`, nor `step`, `next`, `back`, `send`, `missing`, `view`, `strip`, `status`. Classes, unless you want the look they have: `steps`, `card`,
+ *  `row`, `end`, `check`, `opt`, `log`, `strip`, `page`, `panel`, `three`, `demo` (all of them: style/base.css). A row of step buttons, say, is class
+ *  `pulses` with the ids `pulse-1` and up.
+ *
+ *  A firmware that goes in another way: `Firmware: YourView` in place of `install`. */
 import { startPanel } from "jtx-panel-kit/app/panel";
 import { CLAIMS } from "./claims.js";
 import { makeInstaller } from "./install.js";

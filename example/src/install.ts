@@ -14,24 +14,26 @@
  *
  *  What is sent here gets a review of its own before it meets a real unit, and its label stays "untested" until it has. */
 import { sha256 } from "jtx-panel-kit/files/bytes";
-import { Installer, type Images, type Route } from "jtx-panel-kit/install/installer";
+import { type Image, Installer, type Images, type Route, type Way } from "jtx-panel-kit/install/installer";
 import { build, type Recipe } from "jtx-panel-kit/install/recipe";
 import { type BlockPlan, sendBlocks } from "jtx-panel-kit/install/send";
 import { openUsb, tapWire, usbOf, type UsbUnit, type Wire } from "jtx-panel-kit/install/wire";
 import type { Log, Meaning } from "jtx-panel-kit/core/log";
 import type { Direction } from "jtx-panel-kit/core/port";
-import { DemoUpdate, pretendMaker } from "./demo.js";
+import { DemoUpdate } from "./demo.js";
 import { BLOCK, DEVICE_ID, sumOf } from "./device.js";
+import { pretendFile, STOCK } from "./pretend.js";
 import recipeJson from "./recipe.json";
 
 /** Made by firmware/build.mjs. Only our bytes are in it. */
 export const RECIPE: Recipe = recipeJson;
-/** The unit in update mode as USB shows it. Numbers of 0 match no device: the Example Box doesn't exist. */
+/** The unit in update mode as USB shows it. 0 matches no device: it is there until the real numbers are, and `npm run walk` says so (C25). */
 export const USB: UsbUnit = {
   vendorId: 0, productId: 0, interface: 0, endpoint: 1, packet: 64, sendMs: 5000,
   words: { other: "That is another device. Look for the one called Example Box Update.", taken: "The unit is there, but another program has it. Close the maker's updater and any other copy of this page." },
 };
-const STOCK = 64 * BLOCK, LENGTH = RECIPE.length ?? STOCK;
+/** The two sizes, here and nowhere else: the maker's (pretend.ts), and ours, which is the maker's too when the recipe names none (changed in place). */
+const bytesOf = (way: Way) => (way === "on" ? (RECIPE.length ?? STOCK) : STOCK);
 
 const who = async (w: Wire) => {
   await w.send(Uint8Array.of(1));
@@ -69,20 +71,25 @@ async function imagesOf(maker: Uint8Array): Promise<Images> {
   return { on: { bytes: await build(maker, RECIPE, { length: STOCK, keep: [[0, 1024]] }), sum: RECIPE.result }, off: { bytes: maker, sum: RECIPE.stock } };
 }
 
+/** For the pretend unit: noise of our own in the two sizes. It would take anything, and nothing of a maker's may be here. */
+async function pretendImages(): Promise<Images> {
+  const image = async (bytes: Uint8Array<ArrayBuffer>): Promise<Image> => ({ bytes, sum: await sha256(bytes) });
+  return { on: await image(pretendFile(bytesOf("on"), 8)), off: await image(pretendFile(bytesOf("off"))) };
+}
+
 export const route = (see: (dir: Direction, m: Uint8Array) => void, paceMs?: number): Route<Wire> => ({
   name: "example-panel",
-  blocks: (way) => (way === "on" ? LENGTH : STOCK) / BLOCK,
+  blocks: (way) => bytesOf(way) / BLOCK,
   firstWritten: 0,
   mostBytes: 1 << 20,
   images: imagesOf,
-  // our invented maker's file is of our own making, so the pretend unit may have the real thing. Never a real maker's bytes here
-  pretendImages: () => imagesOf(pretendMaker()),
+  pretendImages,
   cant: () => (usbOf() ? null : "This browser can't write to an Example Box: that takes Chrome or Edge on a computer."),
   open: async () => {
     const usb = usbOf(), w = usb && (await openUsb(usb, USB));
     return w && tapWire(w, see);
   },
-  pretend: (way, pull) => tapWire(new DemoUpdate(pull ? { goneAt: (way === "on" ? LENGTH : STOCK) / BLOCK / 2 } : {}, paceMs), see),
+  pretend: (way, pull) => tapWire(new DemoUpdate(pull ? { goneAt: Math.floor(bytesOf(way) / BLOCK / 2) } : {}, paceMs), see),
   greet: who,
   send: (w, image, watch) => sendBlocks(w, image.bytes, planFor(image.bytes.length, image.sum), watch),
   close: (w) => w.close(),

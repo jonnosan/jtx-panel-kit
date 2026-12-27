@@ -1,8 +1,8 @@
 /** What the template brought into the kit, and its tools. The page itself is the example's: example/tests, and `npm run walk`. */
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { makeRecipe } from "../src/build/recipe.mjs";
 import { Hands } from "../src/core/hands.js";
@@ -76,6 +76,17 @@ describe("the installer's order", () => {
   const to = async (f: Installer<string>, x: Blob | null) => { f.next(), f.walk.tick("risk", true), f.next(), f.walk.tick("own", true), f.next(); await f.choose(x); f.next(); await f.find(); f.next(); };
   const broken = async ({ progress }: Watch): Promise<Outcome> => (progress?.(1, 4), { is: "failed", confirmed: 1, written: true, stopped: false, why: "gone" });
 
+  it("every step after the first is shut until what it asks for is done", async () => {
+    const { f } = make(), open: string[] = [], step = () => (f.walk.missing(f.walk.at).length ? undefined : open.push(f.walk.at)), stay = () => { const at = f.walk.at; f.next(); expect(f.walk.at).toBe(at); };
+    await f.job.ready;
+    f.next(), step(), stay(), f.walk.tick("risk", true);
+    f.next(), step(), stay(), f.walk.tick("own", true);
+    f.next(), step(), stay(), await f.choose(file);
+    f.next(), step(), stay(), await f.find();
+    f.next(), step(), stay(), await f.send();
+    f.next();
+    expect([open, f.walk.at]).toEqual([[], "check"]);
+  });
   it("the pretend files never meet a real unit, nor a real file the pretend one", async () => {
     const { f, sent } = make();
     await f.job.ready;
@@ -163,6 +174,36 @@ describe("a new panel", () => {
     const other = execFileSync("git", ["rev-parse", "HEAD~1"], { encoding: "utf8" }).trim();
     execFileSync(process.execPath, ["tools/fleet.mjs", "--pin", other, dir]);
     for (const f of ["package.json", "package-lock.json", ".github/workflows/pages.yml"]) expect(read(f).includes(other) && !read(f).includes(commit), f).toBe(true);
+  });
+  it("doesn't excuse itself for what the example may be, and never calls its device an invention", () => {
+    const dir = join(mkdtempSync(join(tmpdir(), "new-")), "abc2");
+    expect(tool("abc2", "Zed 9", "--dir", dir).status).toBe(0);
+    expect(JSON.parse(readFileSync("example/checklist.json", "utf8")).excused).toHaveProperty("C25");
+    expect(JSON.parse(readFileSync(join(dir, "checklist.json"), "utf8")).excused).toEqual({});
+    for (const f of files(dir)) expect(readFileSync(f, "utf8"), f).not.toMatch(/invent|doesn't exist/i);
+  });
+  it("git keeps the maker's files out, in small and in big letters, also where git tells them apart", () => {
+    const dir = join(mkdtempSync(join(tmpdir(), "new-")), "abc3");
+    tool("abc3", "Zed 9", "--dir", dir);
+    const names = ["OURS.BIN", "a.bin", "firmware/A.Rom", "x.HEX", "Update.ZIP", "makers/update.syx", "u.DFU"], ask = (...f: string[]) => spawnSync("git", ["-C", dir, "-c", "core.ignorecase=false", "check-ignore", ...f], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+    expect(ask(...names)).toEqual(names);
+    expect(ask("dsp/ours.syx", "src/recipe.json", "firmware/patch.json")).toEqual([]);
+  });
+  it("firmware that is changed in place needs no more than its patch and its recipe", { timeout: 60_000 }, () => {
+    const dir = join(mkdtempSync(join(tmpdir(), "new-")), "abc4"), run = (cmd: string, ...a: string[]) => spawnSync(cmd, a, { cwd: dir, encoding: "utf8" });
+    tool("abc4", "Zed 9", "--dir", dir);
+    mkdirSync(join(dir, "node_modules"));
+    for (const m of [...readdirSync("node_modules").filter((f) => f !== ".bin" && f !== ".vite"), ".bin"]) symlinkSync(resolve("node_modules", m), join(dir, "node_modules", m));
+    symlinkSync(resolve("."), join(dir, "node_modules/jtx-panel-kit"));
+    const patch = join(dir, "firmware/patch.json"), size = join(dir, "src/pretend.ts"), recipe = () => JSON.parse(readFileSync(join(dir, "src/recipe.json"), "utf8"));
+    writeFileSync(patch, readFileSync(patch, "utf8").replace('"added": 1024', '"added": 0'));
+    writeFileSync(size, readFileSync(size, "utf8").replace("64 * 256", "256 * 256"));
+    const was = recipe();
+    expect(was.length).toBe(17408);
+    expect(run("npm", "run", "recipe").stderr).toBe("");
+    expect([recipe().length, recipe().append, recipe().stock === was.stock]).toEqual([undefined, undefined, false]);
+    const typed = run("npx", "tsc", "--noEmit", "-p", "."), tested = run("npx", "vitest", "run");
+    expect([typed.stdout, typed.status, tested.status], tested.stdout + tested.stderr).toEqual(["", 0, 0]);
   });
   it("refuses a folder that is there, and names that would break the files", () => {
     const dir = mkdtempSync(join(tmpdir(), "new-"));

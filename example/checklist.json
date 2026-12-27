@@ -3,8 +3,9 @@
  "port": "Example Box",
  "hold": [
   { "tab": "play", "key": "KeyD", "down": "^90", "up": "^80" },
+  { "tab": "play", "press": ".keyboard [data-note='50']", "down": "^9032", "up": "^8032" },
   { "tab": "play", "press": ".panel [data-code='2']", "down": "^f07d455803014000", "up": "^f07d455803034000" },
   { "tab": "play", "press": ".panel [data-code='2']", "shift": true, "down": "^f07d455803014000", "up": "^f07d455803034000" }
  ],
- "excused": {}
+ "excused": { "C25": "this is the example itself: its device is an invention, and is meant to be" }
 }

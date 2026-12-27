@@ -7,26 +7,35 @@ Shared parts for browser panels of MIDI devices that run our own firmware, and a
     npm ci
     node tools/new-panel.mjs NAME "Device name" --accent "#8ab4ff" --maker "Its maker"
 
-That makes `../NAME`: a repo of its own, on the kit at its present commit, that already passes everything for an invented device:
+That makes the folder NAME beside the kit, wherever you are: a repo of its own, on the kit at its present commit. `--dir PATH` puts it elsewhere. `--link`
+installs at once with this clone of the kit linked in, for work on both or while the kit's commit isn't pushed; then leave out `npm ci`. (All options: the
+top of `tools/new-panel.mjs`, or run it without a name.) What it makes already works, for an invented device:
 
     cd ../NAME && npm ci
     npm run dev
     npm run typecheck && npm test && npm run walk     # walk: the whole page in Chrome, held to the list of what every page must have (needs uv)
 
+One row of the walk fails, and is meant to: C25, until nothing is left of what the generator couldn't replace: the file name `EXAMPLE.BIN`, the links to
+`example.com`, the maker (without `--maker`), the USB vendor 0. It names each place. It can't know the rest, so look for these too: the texts on the display
+and the names in `src/demo.ts`, the SysEx header in `src/device.ts`, the CC table and the keys of the update mode in `src/words.tsx`, `README.md` and
+`INSTALL.md`, the version "1.0+" in `firmware/patch.json`.
+
 Then change what is the device's own. Each file says at its top what belongs in it.
 
 | ID | File | Holds |
 |---|---|---|
-| D1 | `src/device.ts` | the messages, and what each means in words |
+| D1 | `src/device.ts` | the messages, and what each means in words. A SysEx protocol of your own: `core/frames`, and the list at the top of the file |
 | D2 | `src/demo.ts` | the pretend unit: with our firmware, with the maker's, and in update mode |
 | D3 | `src/panel.json` | the drawing of the front, which keys may be held, which are never sent |
-| D4 | `src/install.ts`, `src/recipe.json`, `firmware/` | how firmware gets in (it lists the other ways: HID, SysEx, STM32, a card, a chip); our bytes; their source |
+| D4 | `src/install.ts`, `src/pretend.ts`, `firmware/`, `src/recipe.json` | how firmware gets in (it lists the other ways: HID, SysEx, STM32, a card, a chip); the size of the maker's file; the source of our bytes; the recipe, which `npm run recipe` makes from them (`firmware/README.md`), for a file that grows and for one changed in place |
 | D5 | `src/words.tsx`, `index.html`, `README.md`, `INSTALL.md` | every text that names the device |
 | D6 | `src/claims.ts` | what was tried on a real unit: the labels, Help and the README come from it |
 | D7 | `src/model.ts`, `src/views/` | what the page follows on the unit, and what it adds to the panel |
 | D8 | `checklist.json` | what the walk can't know by itself, and the rows this page is excused from, with reasons (`src/testing/checklist.mjs`) |
+| D9 | `tests/` | `page.test.ts` takes ids, codes and messages from D1 and D3; what is this device's alone stands in `THIS` at its top. `install.test.ts` takes the blocks from D4. A device with no key that is refused or held leaves those tests out by itself |
 
-`src/main.tsx` hands it all to `startPanel` (`app/panel`), which draws the rest. More tabs: `tabs`. A view in place of one of the kit's: `Firmware`, `Help`.
+`src/main.tsx` hands it all to `startPanel` (`app/panel`), which draws the rest. More tabs: `tabs`; names that they must keep off are T8 below. A button of
+your own that holds a note: `holdNote` and `useLetGo` (K2). A view in place of one of the kit's: `Firmware`, `Help`.
 A page that needs another frame uses `app/Shell` and the parts below by themselves, as the first pages do.
 
 To work on the kit and a panel at once: `node tools/fleet.mjs --link DIR` puts this clone of the kit in place of the pinned commit, in `node_modules` only
@@ -54,8 +63,8 @@ stops the live page.
 
 | ID | Folder | What it is |
 |---|---|---|
-| K1 | `src/core/` | no device and no UI library: `port` (one message in or out, reassembler, `Inbox` with recv and drain, log tap), `midi` (Web MIDI and the choice of ports), `timer` (worker timers, `yieldNow`), `monitor` (ping, peek, poke, call), `memory` (memory proven free), `session` (one request at a time, busy, refused codes, ping after a missed answer, `ownOnly`, `idle`), `busy`, `keys` (held keys, latch, taps, data wheel and endless knobs, `forget`), `pixels` (a pixel screen's picture), `pace` (values for a unit that drops messages sent back to back: a gap between them, the newest of each control), `asking` (a question to the owner that is awaited), `guards` (Web Lock, wake lock, beforeunload), `hands` (a value a hand has set, until the unit says it), `notes` (notes held down), `poller`, `simulator`, `log`, `report` (a GitHub issue, filled in) |
-| K2 | `src/view/` | `Panel.tsx` draws a panel from a data file: knobs, switches, buttons, pads, keys that go down and up, a data wheel, endless knobs that click, a text screen, a pixel screen, a touchpad, lights by colour or by brightness; `Keyboard.tsx` two octaves, also from the computer's keys; `LogView.tsx` the MIDI log tab; `PortPicker.tsx` the choice of ports; `hands.tsx` for controls a page draws itself: dragging until the pointer is lost, arrow keys as steps; `Links.tsx` the footer for every tab (report a bug, the firmware's source, the page's source) and a bug link for the log and Help |
+| K1 | `src/core/` | no device and no UI library: `port` (one message in or out, reassembler, `Inbox` with recv and drain, log tap), `midi` (Web MIDI and the choice of ports), `timer` (worker timers, `yieldNow`), `monitor` (ping, peek, poke, call), `frames` (SysEx with commands of its own), `memory` (memory proven free), `session` (one request at a time, busy, refused codes, ping after a missed answer, `ownOnly`, `idle`), `busy`, `keys` (held keys, latch, taps, data wheel and endless knobs, `forget`), `pixels` (a pixel screen's picture), `pace` (values for a unit that drops messages sent back to back: a gap between them, the newest of each control), `asking` (a question to the owner that is awaited), `guards` (Web Lock, wake lock, beforeunload), `hands` (a value a hand has set, until the unit says it), `notes` (notes held down), `poller`, `simulator`, `log`, `report` (a GitHub issue, filled in) |
+| K2 | `src/view/` | `Panel.tsx` draws a panel from a data file: knobs, switches, buttons, pads, keys that go down and up, a data wheel, endless knobs that click, a text screen, a pixel screen, a touchpad, lights by colour or by brightness; `Keyboard.tsx` two octaves, also from the computer's keys; `LogView.tsx` the MIDI log tab; `PortPicker.tsx` the choice of ports; a round light that belongs to no control is a shape with look "lamp" and a `lamp`; `hands.tsx` for controls a page draws itself: dragging until the pointer is lost, arrow keys as steps, a button that holds a note (`holdNote`, `useLetGo`); `Links.tsx` the footer for every tab (report a bug, the firmware's source, the page's source) and a bug link for the log and Help |
 | K5 | `src/install/` | putting a firmware on (27 Dec 2026): `wire` (WebUSB, one transfer at a time), `dfu` (an STM32's own update mode), `cardfolder` (the unit's memory card in this computer), `recipe` (ours made from the owner's file, every step checked by SHA-256), `send` (`sendBlocks` for a unit that answers every block, `sendTimed` for one that says nothing), `job` (progress, stop, what a broken attempt left, one tab at a time, a power warning that survives a reload), `walk` (steps an owner does by hand, with ticks, kept over a reload), `installer` (the usual steps from the risks to "did it take?", for any unit the page can write to: the device gives a `Route`) |
 | K6 | `src/files/` | `bytes` (SHA-256, CRC-32, hex), `zip` (reads zip files), `save` (a file that matters: saved, given, no or failed) |
 | K7 | `src/app/`, `src/style/` | the page: `panel` (`startPanel`: a whole page from a device's own files), `Firmware` and `Help` (its tabs), `words` (what texts a device gives), `Shell` (header, tabs with Back, notices, footer), `Start`, `Steps`, `Sending`, `Trouble` (ports, causes, take over), `Strip` (the small panel), `Untested`, `Question` (draws `core/asking`), `FilePick` (a button that takes a file), `useLive`, and the look all panels share (`base.css`: set `--accent` and `--onaccent`; `panel.css` for the drawing). `core/claims` holds what was tried on a unit |
@@ -142,7 +151,7 @@ tried on a real unit, and when, is in each page's own table of claims.
 | T5 | Without `worker-src 'self'` in the policy the timer worker is refused, with no more than a line in the console |
 | T6 | `aria-pressed` only for keys that can be held: a momentary key or pad says "lit" in its label, never "pressed" |
 | T7 | npm writes the kit as `git+ssh` into `package.json` and `package-lock.json`, whatever was typed. Change both to `git+https` before a push, or nobody without a key of ours can build the page. `grep -n git+ssh package.json package-lock.json` must find nothing |
-| T8 | `app/Steps` gives each step's `<li>` the id `step-ID` (and uses `step`, `back`, `next`, `missing`). A page's own part with such an id is found second, or never: don't use them |
+| T8 | `app/Steps` gives each step's `<li>` the id `step-ID` (and uses `step`, `back`, `next`, `missing`). A page's own part with such an id is found second, or never: don't use them. Nor `tab-...`, `view`, `strip`, `status`, `send`. The shared CSS has plain class names, and a part of the page's own that bears one gets its look: `steps`, `card`, `row`, `end`, `check`, `opt`, `log`, `strip`, `page`, `panel`, `three`, `demo`, `notice`, `warn`, `pick`, `reading`, `scroll` and more (`style/base.css`, `style/panel.css`) |
 | T9 | `drag` needs `touch-action: none` on the element, and inside an SVG on the `<svg>` itself: else a finger scrolls the page |
 | T10 | A list of ports that the owner changed holds the new name also when the choice was refused. `PortPicker` puts it back; a page's own list must be drawn again (`ports.refused`) |
 | T11 | `Link`'s `leave` and `last` must send at once, in messages that need no answer: what waits in the session's queue goes to the next port, or nowhere |

@@ -36,6 +36,7 @@ Channel 1.
     npm ci
     npm run dev                      # the page, at http://localhost:5173
     npm run typecheck && npm test
+    npm run recipe                   # after a change in firmware/: makes src/recipe.json
     npm run walk                     # builds the page and goes through all of it in Chrome (needs uv, https://docs.astral.sh/uv/)
 
 It is published from `main` by `.github/workflows/pages.yml`; a branch `next`, if there is one, is at `/next/`.

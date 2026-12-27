@@ -2,6 +2,7 @@
  *  a window that loses the focus and by a tab that is changed it is let go of. */
 import { useEffect } from "preact/hooks";
 import type { HeldNotes } from "../core/notes.js";
+import { holdNote, useLetGo } from "./hands.js";
 
 const LETTERS = "awsedftgyhujk";
 const BLACK = [1, 3, 6, 8, 10], NAMES = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
@@ -10,6 +11,7 @@ const NOTE = (n: number) => NAMES[((n % 12) + 12) % 12] as string;
 
 /** @param from the lowest note, a C; @param off why it does nothing just now, or "" */
 export function Keyboard({ notes, from = 48, off = "" }: { notes: HeldNotes; from?: number; off?: string }) {
+  useLetGo(notes, off);
   useEffect(() => {
     if (off) return;
     const by = new Map<string, number>();
@@ -23,27 +25,18 @@ export function Keyboard({ notes, from = 48, off = "" }: { notes: HeldNotes; fro
       const n = by.get(e.code); // by its place: Shift may have changed the letter meanwhile
       if (n !== undefined) by.delete(e.code), notes.up(n);
     };
-    const all = () => (by.clear(), notes.letGo());
+    const blur = () => by.clear(); // the notes themselves: useLetGo
     addEventListener("keydown", down);
     addEventListener("keyup", up);
-    addEventListener("blur", all);
+    addEventListener("blur", blur);
     return () => {
       removeEventListener("keydown", down);
       removeEventListener("keyup", up);
-      removeEventListener("blur", all);
-      all();
+      removeEventListener("blur", blur);
     };
   }, [notes, from, off]);
   const key = (n: number, look: string) => (
-    <button
-      class={look} data-note={n} disabled={!!off} aria-label={noteName(n)} aria-pressed={notes.has(n)}
-      onPointerDown={(e) => { if (e.button === 0) e.currentTarget.setPointerCapture(e.pointerId), notes.down(n); }}
-      onPointerUp={() => notes.up(n)} onPointerCancel={() => notes.up(n)} onLostPointerCapture={() => notes.up(n)} onBlur={() => notes.up(n)}
-      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") e.preventDefault(), e.repeat || notes.down(n); }}
-      onKeyUp={(e) => { if (e.key === "Enter" || e.key === " ") notes.up(n); }}
-    >
-      <span>{LETTERS[n - from]?.toUpperCase() ?? ""}</span>
-    </button>
+    <button {...holdNote(notes, n)} class={look} disabled={!!off} aria-label={noteName(n)}><span>{LETTERS[n - from]?.toUpperCase() ?? ""}</span></button>
   );
   const whites = Array.from({ length: 24 }, (_, i) => from + i).filter((n) => !BLACK.includes(n % 12));
   return (

@@ -12,6 +12,7 @@
     "test": "vitest run",
     "build": "vite build example --config example/vite.config.ts",
     "walk": "npm run build && node src/testing/checklist.mjs example",
+    "recipe": "node example/firmware/build.mjs",
     "parts": "vite build tests/parts --config tests/parts/vite.config.ts && uv run --no-project --with playwright==1.66.1 python tests/parts.py",
     "fleet": "node tools/fleet.mjs"
   },

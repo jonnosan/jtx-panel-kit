@@ -1,4 +1,7 @@
-/** What the page adds to the panel: here a keyboard. A device's own features go here, grouped as a player thinks. */
+/** What the page adds to the panel: here a keyboard. A device's own features go here, grouped as a player thinks.
+ *
+ *  A button of your own that holds a note: `<button {...holdNote(m.notes, 36)}>`, and `useLetGo(m.notes, busy)` once in the view (view/hands). They let go
+ *  however the hand leaves. What the page can hold goes into checklist.json under "hold", and the walk then tries every way out of it. */
 import { Untested } from "jtx-panel-kit/app/Untested";
 import { Keyboard } from "jtx-panel-kit/view/Keyboard";
 import { CLAIMS } from "../claims.js";

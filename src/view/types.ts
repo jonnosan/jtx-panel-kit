@@ -61,10 +61,19 @@ export interface PixelScreen { kind: "pixels"; id: string; label: string; x: num
 export interface Touch { kind: "touch"; id: string; label: string; x: number; y: number; w: number; h: number; max: number; hint?: string; untested?: boolean }
 export type Control = Knob | Button | Switch | Pad | Fixed | Key | Wheel | Screen | Encoder | PixelScreen | Touch;
 export interface PanelText { x: number; y: number; text: string; size?: number; anchor?: "start" | "middle" | "end"; on?: "dark" | "light"; heavy?: boolean; /** its own colour, if not the drawing's */ fill?: string }
+/** What is only drawn. A "lamp" is a round light that belongs to no control: give it a `lamp` (or `lights`), as a control has, and it lights; with a
+ *  `label` a screen reader says it, and whether it is lit. */
+export interface Shape extends Light {
+  x: number; y: number; w: number; h: number; r: number;
+  look: "body" | "band" | "well" | "outline" | "lamp" | "strip";
+  /** its own colour (a "strip" of colour behind a legend) */
+  fill?: string;
+  label?: string;
+}
 export interface PanelData {
   device: string;
   view: [number, number, number, number];
-  shapes: { x: number; y: number; w: number; h: number; r: number; look: "body" | "band" | "well" | "outline" | "lamp" | "strip"; /** its own colour (a "strip" of colour behind a legend) */ fill?: string }[];
+  shapes: Shape[];
   texts: PanelText[];
   controls: Control[];
   /** which codes are refused (with why), which can be held, the wheel's codes (core/keys.ts) */

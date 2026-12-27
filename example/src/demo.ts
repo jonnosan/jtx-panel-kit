@@ -2,6 +2,7 @@
  *
  *  Make this one first and make it honest: it answers as slowly as the unit, drops what the unit drops and fails as the unit fails, because everything
  *  else on the page is built and tested on it. Where the maker's code runs in an emulator, hold this to recorded answers (the skill make-web-panel, B3).
+ *  Without the four-command monitor: `answer` makes the answers of your own messages (src/device.ts), `memory` and `call` go. The rest stays.
  *  If the device makes sound, the demo unit should too (web-editor W2): Web Audio, begun by the owner's click. */
 import { answerMonitor, Simulator } from "jtx-panel-kit/core/simulator";
 import { sleep } from "jtx-panel-kit/core/timer";
@@ -69,13 +70,6 @@ export class DemoUnit extends Simulator {
     this.knobs[knob] = value;
     this.draw();
   }
-}
-
-/** The "maker's file" of an invented maker: noise of our own. A real page has nothing of the kind: its pretend unit gets pretend files (`pretendImages`),
- *  and the maker's file comes from its owner. */
-export function pretendMaker(): Uint8Array {
-  let s = 7;
-  return Uint8Array.from({ length: 64 * BLOCK }, () => (s = (Math.imul(s, 1103515245) + 12345) >>> 0) >>> 24);
 }
 
 /** The pretend unit in update mode. `faults`: what goes wrong, counted in blocks from 0. */

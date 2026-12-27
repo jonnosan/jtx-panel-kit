@@ -3,13 +3,15 @@ dist/
 shots/
 __pycache__/
 .DS_Store
-# never commit the maker's files, a finished image or a dump of a unit
-*.bin
-*.rom
-*.hex
-*.dfu
-*.mr
-*.zip
-*.exe
-*.dmg
-*.pcap
+# Never commit the maker's files, a finished image (it has the maker's bytes in it) or a dump of a unit. In small and in big letters: git on Linux tells
+# them apart. The folder is for all that has no ending of its own here, SysEx above all: *.syx isn't shut out, since a page may have .syx files of ours to give.
+makers/
+*.[bB][iI][nN]
+*.[rR][oO][mM]
+*.[hH][eE][xX]
+*.[dD][fF][uU]
+*.[mM][rR]
+*.[zZ][iI][pP]
+*.[eE][xX][eE]
+*.[dD][mM][gG]
+*.[pP][cC][aA][pP]
