@@ -6,8 +6,9 @@
  *  own over `walk`, `job` and `app/Steps`.
  *
  *  What every route keeps to: images are sent only if their SHA-256 is right; the pretend files can't reach a real unit; nothing is sent twice or gone
- *  on with after a fault; after an install that broke off, in this tab, another one or before a reload, a real unit is only spoken to again when it
- *  has been seen to go (`whenGone`), or its owner has said that it was off.
+ *  on with after a fault; after an install that broke off, in this tab, another one or before a reload, a real unit is only spoken to again when its
+ *  owner has said that it was off, or the page has seen it go (`whenGone`, where that means off: `goneIsOff`). Broke off is every one of which a part
+ *  went out, also if nothing was written yet: the unit's update mode holds that part, and what came next would be taken for the rest of it.
  *
  *  `tie` it to the page's Link (app/panel and app/Firmware do), and nothing on the page can take the unit away while it is written to: no connecting, no
  *  demo unit, no other port, no other tab. A route over the page's own MIDI connection (`midi`) has that connection to itself from the step `find` on:
@@ -63,6 +64,9 @@ export interface Route<U> {
   close(unit: U): unknown;
   /** Tells whenever this kind of unit is unplugged or switched off. Where the browser can't know (MIDI), leave it out */
   whenGone?(told: () => void): void;
+  /** true: a unit that goes has lost its power, since it has no other than the cable's. Left out: only the cable may have come out, so after an install
+   *  that broke off its owner is asked whether it was off */
+  goneIsOff?: boolean;
   /** how to get back into update mode, as a sentence */
   again: string;
   /** steps of the device's own, each before one of the usual ones */
@@ -73,6 +77,7 @@ const STEPS: readonly (WalkStep & { id: StepId })[] = [
   { id: "choose" }, { id: "risk", ticks: [{ id: "risk", text: "read what can go wrong" }] }, { id: "own", ticks: [{ id: "own", text: "look after what is stored in your unit" }] },
   { id: "file" }, { id: "find" }, { id: "send" }, { id: "check" },
 ];
+const SWITCH_OFF = "Switch the unit off first: an install broke off, and its update mode may still hold a part of it. If it has been off since, say so with the button above.";
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export class Installer<U = unknown> {
@@ -116,13 +121,13 @@ export class Installer<U = unknown> {
   constructor(readonly route: Route<U>) {
     const self = this;
     this.practice = !!route.cant();
-    this.job = new SendJob({ name: route.name, get blocks() { return route.blocks(self.way); }, firstWritten: route.firstWritten, silent: !!route.silent, tell: () => this.tell(), restored: () => this.resume() });
+    this.job = new SendJob({ name: route.name, get blocks() { return route.blocks(self.way); }, firstWritten: route.firstWritten, silent: !!route.silent, parts: route.powerCycle !== false, tell: () => this.tell(), restored: () => this.resume() });
     if (this.practice) this.job.use(false);
     this.walk = this.steps();
     route.whenGone?.(() => {
       this.went = true;
       if (this.found && !this.practice) this.lost();
-      if (this.mustGo) this.wasOff();
+      if (this.needsOff && route.goneIsOff && !this.sending) this.wasOff();
     });
   }
   /** The connection that must not change, or send anything, while a unit is written to. Once; a page made of app/panel or app/Firmware has it. */
@@ -134,14 +139,27 @@ export class Installer<U = unknown> {
     });
     this.sync();
   }
-  /** An install broke off, and the unit hasn't been seen to go since: its update mode may hold half a message. Also after a reload, and when it broke in
-   *  another tab. */
+  /** An install broke off, and the unit hasn't been off since: its update mode may hold a part of the file. Also if nothing was written, after a reload,
+   *  and when it broke in another tab. */
   get mustGo() {
-    return !this.practice && this.job.hurt && !this.fresh && this.route.powerCycle !== false;
+    return !this.practice && this.needsOff;
+  }
+  /** The same of the real unit, whatever this tab does just now: the pretend unit doesn't change what the real one needs. */
+  get needsOff() {
+    return this.broken && !this.fresh && this.route.powerCycle !== false;
+  }
+  private get broken() {
+    return this.job.realHurt || this.job.begun;
+  }
+  /** Its owner can be asked now whether the unit has been off: not while it, or another tab's, may be writing. */
+  get canSayOff() {
+    return this.needsOff && !this.busy && !this.job.realLast;
   }
   /** The unit is off, or was since the install broke off: seen by the page, or said by its owner, since the page may have been loaded after it. */
   wasOff() {
     this.fresh = true;
+    this.resting = false;
+    this.job.wasOff();
     this.said = null;
     this.tell();
   }
@@ -172,7 +190,15 @@ export class Installer<U = unknown> {
   /** The new word comes before the old one goes, so there is no gap. */
   private settle() {
     const { job, practice } = this, real = !practice, on = job.running || this.sending, at = this.walk?.at;
-    if (job.elsewhere || !job.hurt) this.fresh = false;
+    if (job.elsewhere || !this.broken) this.fresh = false;
+    if (real && this.found && !on && !job.held && (job.elsewhere || this.mustGo)) {
+      // whoever was found there may have a part of another tab's file in it now: it is looked for again, and not before it was off if that one broke
+      this.forget();
+      if (job.state.is === "none") {
+        if (at === "send") this.walk.at = "find";
+        this.said = { text: `Another tab of this page has written to a unit since this one was found. ${this.route.again}`, bad: true };
+      }
+    }
     if (this.wasHeld && !job.held && !on) {
       // its owner has said how it ended, here or in another tab
       this.wasHeld = false;
@@ -192,8 +218,14 @@ export class Installer<U = unknown> {
       this.holding = hold && { is, end: l.hold(hold[0], { powerOn: hold[1] }) };
       was?.end();
     }
-    const hush = !real || !this.route.midi ? "" : this.mustGo && !on && !job.held ? "an install broke off, and the unit has to be switched off first"
-      : on || job.held || this.looking || this.found || at === "find" || at === "send" ? "the unit is in its update mode, or about to be" : this.resting ? "the unit is starting with what was sent to it" : "";
+    // Only what is done with the real unit counts, and what it still needs, also while this tab practises. By any road: a unit on MIDI cables whose
+    // update goes over USB hears both
+    const mine = real && !!this.route.midi, busy = real && (on || job.held);
+    const hush = job.elsewhere && !busy ? "another tab of this page is writing a firmware"
+      : (busy && mine) || job.warns ? "the unit is in its update mode, or about to be"
+      : !busy && this.needsOff ? "an install broke off, and the unit has to be switched off first"
+      : mine && (this.looking || this.found || this.walk?.at === "find" || this.walk?.at === "send") ? "the unit is in its update mode, or about to be"
+      : this.resting ? "the unit is starting with what was sent to it" : "";
     if (hush !== (this.hushing?.is ?? "")) {
       const was = this.hushing;
       this.hushing = hush ? { is: hush, ...l.hush(hush) } : null;
@@ -236,13 +268,13 @@ export class Installer<U = unknown> {
     keep(this.wayKey, way);
   }
   /** Which way the install went that hasn't ended well: as the browser keeps it, or this tab. Null: nobody knows. */
-  private get broken(): Way | null {
+  private get brokeWay(): Way | null {
     const k = kept(this.wayKey);
     return k === "on" || k === "off" ? k : this.broke;
   }
   /** The page was loaded again in the last part of an install, or the tab that sent is gone: straight to the step that says to leave the power on. */
   private resume() {
-    const way = this.broken;
+    const way = this.brokeWay;
     this.forget();
     this.way = way ?? this.way;
     this.asks = !way;
@@ -267,13 +299,13 @@ export class Installer<U = unknown> {
     this.job.reset();
     this.way = way;
     this.said = null;
-    this.pull = this.past = this.asks = this.resting = false;
+    this.pull = this.past = this.asks = false; // `resting` stays: what the real unit does is no matter of which steps are shown
     this.walk = this.steps();
   }
   /** An install that broke off, here or before a reload: from the first step, the way it was going. Where nobody knows that, the first step asks. */
   finish() {
     if (this.busy || this.route.cant()) return;
-    const way = this.broken;
+    const way = this.brokeWay;
     this.restart(way ?? this.way, false);
     this.asks = !way;
     this.tell();
@@ -329,7 +361,7 @@ export class Installer<U = unknown> {
     if (this.busy || !this.images) return;
     const { route } = this, midi = !!route.midi && !this.practice;
     // a job of the page's own with the unit: the owner may not even have left it
-    const no = this.mustGo ? "Switch the unit off first: an install broke off, and its update mode may still hold a part of it. If it has been off since, say so with the button above."
+    const no = this.mustGo ? SWITCH_OFF
       : !this.practice && !this.holding && this.link?.holds ? this.link.notNow(this.link.holds) : midi ? (this.link?.cantStream ?? null) : null;
     if (no) return (this.said = { text: no, bad: true }), this.tell();
     this.waiting = this.looking = true;
@@ -342,6 +374,8 @@ export class Installer<U = unknown> {
       if (midi) await this.hushing?.still; // nothing of the page's own may fall into the firmware
       const unit = this.practice ? route.pretend(this.way, this.pull) : await route.open(() => turn === this.turn && this.lost());
       if (!unit) this.said = { text: midi ? (this.link?.cantStream ?? "The MIDI ports can't be used.") : "No unit was chosen. If the list was empty, the unit isn't in its update mode yet.", bad: true };
+      // while the browser's list was open another tab's install may have begun, and broken off
+      else if (this.mustGo) void Promise.resolve(route.close(unit)).catch(() => undefined), (this.said = { text: SWITCH_OFF, bad: true });
       else {
         this.unit = unit;
         // in another tab an install may have begun while the browser's list was open: then not a word goes out from here
@@ -377,10 +411,12 @@ export class Installer<U = unknown> {
   async send() {
     const { images, unit, way, practice, route } = this;
     if (this.busy || !images || !unit || !this.found || this.job.state.is !== "none") return;
+    // another tab's install may have broken off on it a moment ago, without a word to this one yet
+    if (this.mustGo) return this.tell();
     this.said = null;
     this.went = false;
     this.sending = true;
-    const before = this.broken, was = this.fresh, { keepOnFrom } = route;
+    const before = this.brokeWay, was = this.fresh, { keepOnFrom } = route;
     let ran = false;
     await this.job.run((watch) => {
       if (!practice) (ran = true), this.remember(way); // here it is this tab's: a job that was refused must not change it
@@ -392,7 +428,7 @@ export class Installer<U = unknown> {
     this.forget(); // also after a failure: the unit needs its power taken away, and is found again
     this.pull = false;
     this.sending = false;
-    this.fresh = this.went || (was && end.is === "failed" && !end.written);
-    this.tell();
+    if (this.went && route.goneIsOff) this.wasOff();
+    else this.fresh = was && end.is === "failed" && !end.written && !this.job.sentPart, this.tell();
   }
 }

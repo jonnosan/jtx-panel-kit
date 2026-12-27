@@ -1,5 +1,6 @@
 /** The Help tab: the nine sections every page has (H1 to H9 of the web-editor list), with the standard sentences, and the device's words between them. */
 import type { ComponentChildren } from "preact";
+import { PowerOn } from "./Trouble.js";
 import { ClaimTable } from "./Untested.js";
 import type { PanelWords } from "./words.js";
 import type { Claims } from "../core/claims.js";
@@ -18,7 +19,16 @@ export function causesOf(w: PanelWords): ComponentChildren[] {
     <><b>Another program</b> may have the port, on Windows above all: close it.</>,
   ];
 }
-export function Help({ w, claims, page, report, sources }: { w: PanelWords; claims: Claims; /** the page and its version */ page: string; report: () => Report; sources: Sources }) {
+export function Help({ w, claims, page, report, sources, powerOn = null }: {
+  w: PanelWords;
+  claims: Claims;
+  /** the page and its version */
+  page: string;
+  report: () => Report;
+  sources: Sources;
+  /** `link.powerOn`: a unit is being written to, so nothing here may have it switched off or unplugged */
+  powerOn?: string | null;
+}) {
   const h = w.help, list = (items: readonly ComponentChildren[] = []) => items.map((x, i) => <li key={i}>{x}</li>);
   return (
     <div class="help">
@@ -48,7 +58,8 @@ export function Help({ w, claims, page, report, sources }: { w: PanelWords; clai
       <p>The parts marked <span class="untested">untested</span> on the page are the ones with a "no" here. The demo unit doesn't count.</p>
       <ClaimTable claims={claims} />
       <h2 id="help-nothing">Nothing happens?</h2>
-      <ul>{list(causesOf(w))}{list(h.nothing)}
+      {powerOn && <PowerOn why={powerOn} />}
+      <ul>{!powerOn && <>{list(causesOf(w))}{list(h.nothing)}</>}
         <li>Still stuck, or something is wrong? <BugReport about={report} /> on GitHub (it needs a free account there). The form opens with this page's version, the firmware and your browser filled in; please add the <a href="#log">MIDI log</a>.</li></ul>
       <h2 id="help-more">More</h2>
       <ul>

@@ -1,6 +1,6 @@
 /** The example's page with another road into the unit (tests/routes.ts), for tests/parts.py: ?road=sysex over the page's own MIDI connection, or ?road=last, where the
  *  last blocks rewrite the unit's update mode. The MIDI is a pretend one that this page makes itself: the browser's is never asked. ms: between two messages or
- *  blocks; die: the unit stops answering at that block. */
+ *  blocks; die: the unit stops answering at that block; build: the unit says it has this one. */
 import { CLAIMS } from "../../example/src/claims.js";
 import { DemoUnit } from "../../example/src/demo.js";
 import { Model } from "../../example/src/model.js";
@@ -22,6 +22,8 @@ out.send = (m) => (heard.push([...m].map((b) => b.toString(16).padStart(2, "0"))
 unit.listen((m) => held[0].feed([...m]));
 unit.start();
 const model = new Model(async () => midi);
+let build: number | null = null;
+if (q.has("build")) Object.defineProperty(model, "build", { get: () => build && num("build", 0), set: (b: number | null) => void (build = b) });
 const more = { answersWhenWhole: q.has("whole") };
 const installer: Installer<any> = q.get("road") === "sysex" ? new Installer(sysexRoute(() => model.link, { waitMs: num("ms", 60), lastMs: num("ms", 60) }, more)) : new Installer(lastPartRoute({ blockMs: num("ms", 60), dieAt: () => num("die", Infinity) }, more));
 Object.assign(window, { __page: { heard, model, installer, plug: (on: boolean) => { if (!on) return midi.unplug("a"); midi.ins.set("a", held[0]), midi.outs.set("a", held[1]), midi.ears.forEach((e) => e({})); } } });

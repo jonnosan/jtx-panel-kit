@@ -36,7 +36,8 @@ export function Sending({ job, of, ready, label, send, stopMeans, none, running,
         <div class="warn" id="sure"><p>{stopMeans(s.confirmed)}</p>
           <div class="row"><button class="main" id="keep" onClick={() => job.stop(false)}>Keep going</button><button id="stop-sure" onClick={() => job.stop(true)}>Stop it</button></div></div>
       )}
-      <progress max={of} value={at} aria-label="Confirmed" />
+      {/* a page that was loaded again can't know how far it got */}
+      {!(s.is === "failed" && s.cutOff) && <progress max={of} value={at} aria-label="Confirmed" />}
       <div role="status" id="send-state">
         {s.is === "none" && <p class="mute">{none}</p>}
         {s.is === "running" && <p>{running(s.confirmed, s.of)}</p>}

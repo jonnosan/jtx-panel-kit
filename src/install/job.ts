@@ -6,6 +6,8 @@
  *    "written"  the unit may have begun to erase or write, and no firmware has gone in whole since;
  *    "last"     it may be rewriting its own update mode: its power must stay on, also after a reload (`held`);
  *    "sent"     everything went to a unit that answers nothing, and it hasn't been asked since.
+ *  Apart from it, where a page asks for it (`parts`): something went out and it did not end (`begun`), whether or not anything was written. The unit's update
+ *  mode still holds half a file then, and must hear nothing until it was off. It says nothing of the firmware, which may be as it was.
  *  Other tabs share the mark. While one of them sends (`elsewhere`), a mark is no broken attempt but one under way: nothing here may
  *  clear it, or lead to the unit's power being cut. A demo unit's troubles are never mixed with a real unit's (`use`). */
 import { KeepAwake, warnOnLeave } from "../core/guards.js";
@@ -33,6 +35,8 @@ export interface JobOptions {
   firstWritten: number;
   /** the unit answers nothing while it is sent to: "done" isn't known to have worked until it is asked (`runs`) */
   silent?: boolean;
+  /** also remember that a part of a file went out, for a unit that must be switched off before it is sent to again: `begun`, until `wasOff` */
+  parts?: boolean;
   tell(): void;
   /** the page was loaded with a unit whose power must stay on: show the step that says so */
   restored?(): void;
@@ -61,11 +65,16 @@ export class SendJob {
   private memory: Mark | null = null;
   private stored = true;
   private demo: Mark | null = null;
+  private partMemory = false;
+  private partStored = true;
+  /** the last attempt, on a real unit or the demo, sent something and didn't end well: the unit holds a part of the file */
+  sentPart = false;
   private stopper: AbortController | null = null;
   private unwarn: (() => void) | null = null;
   private letGo: (() => void) | null = null;
   private readonly awake: Pick<KeepAwake, "start" | "stop">;
   private readonly key: string;
+  private readonly partKey: string;
   private readonly lock: string;
   /** changes whenever a tab begins or ends, so that the others look: a mark that is there already tells them nothing */
   private readonly news: string;
@@ -76,6 +85,7 @@ export class SendJob {
   constructor(private readonly o: JobOptions) {
     this.awake = o.awake ?? new KeepAwake();
     this.key = `${o.name}:half-written`;
+    this.partKey = `${o.name}:begun`;
     this.lock = `${o.name}:send`;
     this.news = `${o.name}:sending`;
     const locks = o.locks === undefined ? ((globalThis.navigator as unknown as { locks?: LocksLike } | undefined)?.locks ?? null) : o.locks;
@@ -83,7 +93,7 @@ export class SendJob {
     this.ready = this.look();
     globalThis.addEventListener?.("storage", (e) => {
       const k = (e as StorageEvent).key;
-      if (k === this.key || k === this.news || k === null) void this.look();
+      if (k === this.key || k === this.partKey || k === this.news || k === null) void this.look();
     });
     globalThis.document?.addEventListener?.("visibilitychange", () => void (document.visibilityState === "visible" && this.look()));
   }
@@ -107,6 +117,30 @@ export class SendJob {
   /** An attempt may have left the unit half-written (this one or an earlier one, in any tab). */
   get hurt() {
     return this.mark === "written" || this.mark === "last";
+  }
+  /** The same of the real unit, also while this tab is on the demo unit. */
+  get realHurt() {
+    return this.realMark === "written" || this.realMark === "last";
+  }
+  /** The real unit was left in the last part of an install: its power must stay on until its owner has said how that ended. */
+  get realLast() {
+    return this.realMark === "last";
+  }
+  /** Something went out to the real unit and did not end: its update mode holds a part of the file (or, while a tab sends, will if that breaks off).
+   *  Only with `parts` */
+  get begun() {
+    return !!this.o.parts && (this.partStored ? kept(this.partKey) !== null : this.partMemory);
+  }
+  private set begun(on: boolean) {
+    if (!this.o.parts || !this.real) return;
+    this.partMemory = on;
+    this.partStored = keep(this.partKey, on ? "yes" : null);
+  }
+  /** The unit has been off since: it holds no part of a file any more. What was written, or not, still stands. */
+  wasOff() {
+    if (!this.begun || !this.looked || this.running || this.held || this.elsewhere) return;
+    this.partMemory = false;
+    this.partStored = keep(this.partKey, null);
   }
   /** The same, and it is over: the page may say that the unit won't start, and offer to bring it back. */
   get broke() {
@@ -141,6 +175,7 @@ export class SendJob {
     const last = this.real && !there && this.mark === "last";
     if (last && !this.running && !this.held) {
       // the page that sent is gone, whatever this one showed until now: its owner still has to be told to leave the power on
+      // `confirmed` is only a guess, for a page that shows a number: how far it got nobody knows (`cutOff`)
       this.set({ is: "failed", confirmed: this.o.blocks - 1, written: true, stopped: false, keepOn: true, cutOff: true, why: CUT_OFF });
       this.o.restored?.();
     } else if (this.held && !this.letGo && this.real && !last) this.set({ is: "none" }); // its owner has said so in another tab
@@ -228,18 +263,20 @@ export class SendJob {
     await this.go(send, keepOnFrom, stopper);
   }
   private async go(send: (w: Watch) => Promise<Outcome>, keepOnFrom: number, stopper: AbortController) {
-    const { blocks: of, silent } = this.o, from = Math.min(this.o.firstWritten, of - 1), before = this.mark; // read now: another tab may have left one
+    const { blocks: of, silent } = this.o, from = Math.min(this.o.firstWritten, of - 1), before = this.mark, part = this.begun; // read now: another tab may have left one
     const reach = (confirmed: number) => {
       if (confirmed >= of) return;
       const m: Mark | null = confirmed >= keepOnFrom ? "last" : confirmed >= from ? "written" : null;
       if (m && this.mark !== m) this.mark = m;
     };
-    let confirmed = 0, end: SendState;
+    let confirmed = 0, begun = false, end: SendState;
+    this.begun = true; // before anything goes out, also with a sender that doesn't say when that is
     void this.awake.start();
     try {
       reach(0);
       end = await send({
         signal: stopper.signal,
+        begun: () => void (begun = true),
         progress: (n) => {
           confirmed = n;
           reach(n); // before the next block goes out
@@ -247,10 +284,13 @@ export class SendJob {
         },
       });
     } catch (e) {
+      begun = true; // nobody knows
       end = { is: "failed", confirmed, written: confirmed >= from, stopped: false, ...(confirmed >= keepOnFrom ? { keepOn: true } : {}), why: `Something went wrong in the page: ${(e as Error).message}` };
     }
     // stopped or broken before anything was written: only what an earlier attempt left still stands
     this.mark = end.is === "done" ? (silent ? "sent" : null) : end.is === "failed" && end.written ? (end.keepOn ? "last" : "written") : before === "last" ? "written" : before;
+    this.sentPart = end.is === "failed" && (begun || confirmed > 0 || end.confirmed > 0 || end.written);
+    this.begun = this.sentPart || (part && end.is !== "done");
     this.stopping = false;
     this.stopper = null;
     this.awake.stop();
@@ -267,11 +307,11 @@ export class SendJob {
    *  tab is sending. Returns whether nothing is remembered any more. */
   async runs(): Promise<boolean> {
     if (this.running || this.held) return false;
-    if (this.mark === null) return true;
+    if (this.mark === null && !(this.real && this.begun)) return true;
     if (this.real) {
       const free = await this.take().catch(() => null);
       if (!free) return (void this.look(), false);
-      if (!this.running && !this.held) this.mark = null;
+      if (!this.running && !this.held) (this.mark = null), (this.begun = false);
       free();
     } else this.mark = null;
     this.o.tell();
@@ -281,6 +321,7 @@ export class SendJob {
   release(well: boolean | "starts") {
     if (this.state.is !== "failed" || !this.held) return;
     this.mark = well ? null : "written";
+    if (well) this.begun = false;
     this.set(well === "starts" ? { is: "none" } : well ? { is: "done" } : { ...this.state, keepOn: false, ended: true });
   }
 }

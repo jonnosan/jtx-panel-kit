@@ -26,6 +26,9 @@ export type Outcome =
       why: string;
     };
 export interface Watch {
+  /** The first message that is part of the firmware, or opens the way for it, goes out right after this: from then on the unit holds a part, until it is
+   *  whole. A sender of a page's own calls it too, but not for the question who is there */
+  begun?(): void;
   progress?(confirmed: number, of: number): void;
   signal?: AbortSignal | undefined;
 }
@@ -66,7 +69,7 @@ export interface BlockPlan {
   /** ms after every answer */
   pauseMs: number;
 }
-export async function sendBlocks(w: Wire, given: Uint8Array, p: BlockPlan, { progress, signal }: Watch = {}): Promise<Outcome> {
+export async function sendBlocks(w: Wire, given: Uint8Array, p: BlockPlan, { begun: tellBegun, progress, signal }: Watch = {}): Promise<Outcome> {
   const image = await checked(given, p.allowed);
   if (!image) return failed(NOT_OURS);
   let sent = 0, confirmed = 0, begun = false;
@@ -84,6 +87,7 @@ export async function sendBlocks(w: Wire, given: Uint8Array, p: BlockPlan, { pro
     if (not) return end(not);
     if (signal?.aborted) return end("Stopped before anything was sent.", true);
     begun = true;
+    tellBegun?.();
     await w.send(p.start);
     const no = await answer(p.startMs, "start");
     if (no) return end(no);
@@ -127,7 +131,7 @@ export interface Stream {
   lost(): string | null;
 }
 /** "done" says that everything went out, not that the unit took it: `SendJob` keeps that open (`silent`) until the unit answers. */
-export async function sendTimed(to: Stream, given: Uint8Array, p: TimedPlan, { progress, signal, left }: Watch & { left?(ms: number): void } = {}): Promise<Outcome> {
+export async function sendTimed(to: Stream, given: Uint8Array, p: TimedPlan, { begun: tellBegun, progress, signal, left }: Watch & { left?(ms: number): void } = {}): Promise<Outcome> {
   const image = await checked(given, p.allowed);
   if (!image) return failed(NOT_OURS);
   const all = p.messages(image), waits = all.map((m, n) => p.waitMs(n, m));
@@ -141,6 +145,7 @@ export async function sendTimed(to: Stream, given: Uint8Array, p: TimedPlan, { p
     if (signal?.aborted) return end(n ? "Stopped." : "Stopped before anything was sent.", sent, true);
     const gone = to.lost();
     if (gone) return end(gone);
+    if (!n) tellBegun?.();
     try {
       to.send(all[n] as Uint8Array);
     } catch (e) {

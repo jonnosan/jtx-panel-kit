@@ -13,7 +13,7 @@
  *  | has its firmware in a chip that is changed by hand | nothing is sent: a view of the page's own over `Walk` and `app/Steps`, with the finished file to save (dstatdsp, src/installing.ts and src/views/Firmware.tsx) |
  *
  *  A unit that rewrites its own update mode at the end, or writes everything only then: `keepOnFrom`, here and in the plan, and `sending.held` in words.tsx.
- *  Nothing on a card or a chip needs the unit switched off after a break: `powerCycle: false`.
+ *  `whenGone` alone doesn't count as switched off (`goneIsOff`). Nothing on a card or a chip needs the unit switched off after a break: `powerCycle: false`.
  *
  *  What is sent here gets a review of its own before it meets a real unit, and its label stays "untested" until it has. */
 import { sha256 } from "jtx-panel-kit/files/bytes";
@@ -96,6 +96,8 @@ export const route = (see: (dir: Direction, m: Uint8Array) => void, paceMs?: num
   greet: who,
   send: (w, image, watch) => sendBlocks(w, image.bytes, planFor(image.bytes.length, image.sum), watch),
   close: (w) => w.close(),
+  // An Example Box has a power supply of its own, so a cable that comes out doesn't switch it off, and its owner is asked. One that lives on the cable's
+  // power says `goneIsOff: true` here
   whenGone: (told) => {
     const usb = usbOf() as unknown as EventTarget | null;
     usb?.addEventListener?.("disconnect", (e) => {

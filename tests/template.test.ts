@@ -153,7 +153,7 @@ describe("the installer's order", () => {
   });
   it("after an install that broke off a real unit is spoken to only when it has been seen to go", async () => {
     let asked = 0;
-    const { f, gone } = make({ end: broken, greet: async () => (asked++, null) });
+    const { f, gone } = make({ end: broken, goneIsOff: true, greet: async () => (asked++, null) });
     await f.job.ready;
     await to(f, file);
     expect(f.walk.at).toBe("send");

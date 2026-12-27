@@ -53,6 +53,8 @@ export interface PanelSpec<M extends UnitModel> {
   install?: { installer: Installer<any>; words: InstallWords; claims: InstallClaims; more?: Parameters<typeof Steps>[0]["more"] };
   /** or a view of the page's own (a chip changed by hand). What it does over a cable must end up in a notice on the other tabs: `notices` */
   Firmware?: View<M>;
+  /** While `m.link.powerOn` is set a unit is being written to, or must stay on: an own Help then keeps back whatever would have it switched off or
+   *  unplugged, and shows `<PowerOn>` (app/Trouble) in its place, as the kit's does */
   Help?: View<M>;
   notices?: View<M>;
   asking?: Asking;
@@ -77,7 +79,7 @@ export function PanelPage<M extends UnitModel>(p: PanelSpec<M>) {
   const on = m.mode !== "none", cant = noMidi(), job = f?.job, away = link.elsewhere || link.silent;
   const why = link.holds ?? "", shut = !!cant || !!why; // connecting would change the unit under a job, or lead to words that don't fit one
   // over the page's own connection the unit hears nothing but the firmware
-  const quiet = () => link.powerOn ? <PowerOn why={link.powerOn} /> : <section id="quiet"><h1>The unit is kept quiet</h1><p>Nothing is sent to it: {link.hushed}.</p><div class="row"><button class="main" id="quiet-show" onClick={firmware}>Show the Firmware tab</button>{f && !f.busy && !f.mustGo && <button id="quiet-end" onClick={() => { f.ask(); f.begin(); }}>It is in normal use: ask it again</button>}</div></section>;
+  const quiet = () => link.powerOn ? <PowerOn why={link.powerOn} /> : <section id="quiet"><h1>The unit is kept quiet</h1><p>Nothing is sent to it: {link.hushed}.</p><div class="row"><button class="main" id="quiet-show" onClick={firmware}>Show the Firmware tab</button>{f?.canSayOff && <button id="quiet-off" onClick={() => f.wasOff()}>It is off, or has been since</button>}{f && !f.busy && !f.needsOff && <button id="quiet-end" onClick={() => { f.ask(); f.begin(); }}>It is in normal use: ask it again</button>}</div></section>;
   const inUse = <button class="main" id="in-use" onClick={() => go("play")}>In use now: show it</button>;
   const props = { m, go }, own = p.tabs?.find((t) => t.id === tab);
   const play = () =>
@@ -101,7 +103,7 @@ export function PanelPage<M extends UnitModel>(p: PanelSpec<M>) {
           {job?.warns && <Notice alert id="warned"><b>Leave the {w.device}'s power on.</b> The page was closed in the last part of an install. <button class="small" onClick={() => { f?.begin(f.way, false); firmware(); }}>Show what to do</button></Notice>}
           {(job?.running || job?.held) && tab !== "firmware" && <Notice id="busy-flash">{job.held ? "Leave the unit's power on." : "Installing. Don't touch the unit's power or cable, and leave this tab open."} <button class="small" onClick={firmware}>Show it</button></Notice>}
           {f && !f.practice && job?.broke && tab !== "firmware" && <Notice alert id="hurt">An install on a {w.device} broke off on this computer, and hasn't been finished since: the unit may not start until it is. <button class="small" id="mend" onClick={() => { f.finish(); firmware(); }}>Finish it</button> <button class="small" id="mended" onClick={() => void job.runs()}>It was finished since, some other way</button></Notice>}
-          {f && !f.practice && job?.unasked && job.state.is === "none" && tab !== "firmware" && <Notice id="unasked">Our last install on a {w.device} was sent to the end, but the unit hasn't answered this page since. <button class="small" onClick={() => { f.ask(); if (on) go("play"); else mine(); }}>Ask it now</button> <button class="small" id="unasked-starts" onClick={() => void job.runs()}>It starts as it should</button></Notice>}
+          {f && !f.practice && job?.unasked && job.state.is === "none" && tab !== "firmware" && <Notice id="unasked">Our last install on a {w.device} was sent to the end, but the unit hasn't answered this page since. <button class="small" onClick={() => { f.ask(); if (on) go("play"); else mine(); }}>Ask it now</button> <button class="small" id="unasked-starts" onClick={() => { f.ask(); void job.runs(); }}>It starts as it should</button></Notice>}
           {on && away && !link.powerOn && tab !== "play" && tab !== "start" && <Notice id="trouble-away">{link.words}. <button class="small" onClick={() => go("play")}>What to do</button></Notice>}
           {p.notices && <p.notices {...props} />}
         </>}
@@ -116,7 +118,7 @@ export function PanelPage<M extends UnitModel>(p: PanelSpec<M>) {
               { id: "stock", title: "My unit still has its original firmware", text: w.start.stock ?? "What you need, what can go wrong, every step, and how to go back.", children: <button id="stock" onClick={firmware}>Show me</button> }]} />
           : tab === "firmware" ? (p.Firmware ? <p.Firmware {...props} /> : p.install ? <Steps m={m} f={p.install.installer} w={p.install.words} claims={p.install.claims} device={w.device} report={report} source={sources.firmware as string} {...(p.install.more ? { more: p.install.more } : {})} /> : null)
           : tab === "log" ? <LogView log={m.log} what={w.reads} about={() => `${page}; ${now}`} report={report} />
-          : tab === "help" ? (p.Help ? <p.Help {...props} /> : <Manual w={w} claims={claims} page={page} report={report} sources={sources} />)
+          : tab === "help" ? (p.Help ? <p.Help {...props} /> : <Manual w={w} claims={claims} page={page} report={report} sources={sources} powerOn={link.powerOn} />)
           : own ? <own.View {...props} /> : play()}
       </Shell>
       {p.asking && <Question asking={p.asking} />}

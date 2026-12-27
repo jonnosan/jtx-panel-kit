@@ -43,6 +43,7 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
   };
   /** the unit said nothing while it was written to: only its owner, or an answer, can say that it took */
   const asked = job.unasked && <p id="fw-unasked">The unit said nothing while it was written to, so the page doesn't know yet whether it took. <button class="small" id="fw-starts" onClick={() => { f.ask(); void job.runs(); }}>The unit starts as it should</button></p>;
+  const off = <button class="small" id="fw-was-off" onClick={() => f.wasOff()}>It is off, or has been since</button>;
   const step: Record<string, () => ComponentChildren> = {
     choose: () => <>
       {f.asks && <p class="unknown" id="fw-asks"><b>An install broke off, and this browser hasn't kept which of the two it was.</b> Say which one you want now. Either of them puts the unit right.</p>}
@@ -62,7 +63,7 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
           <FilePick id="maker" accept={w.file.accept} main={!f.images} off={f.busy} take={(x) => void f.choose(x)}>Choose {w.file.name}</FilePick></>}
     </>,
     find: () => <>
-      {!practice && f.mustGo && <p class="unknown" id="must-go"><b>Switch the unit off now, and wait ten seconds.</b> An install broke off, and the unit may still hold a part of it. {f.route.whenGone ? "The page goes on when it has seen the unit go. It can't see that if it was off before the page was loaded: " : "The page can't see that by itself: "}<button class="small" id="fw-was-off" onClick={() => f.wasOff()}>It is off, or has been since</button></p>}
+      {!practice && f.mustGo && <p class="unknown" id="must-go"><b>Switch the unit off now, and wait ten seconds.</b>{f.route.whenGone && !f.route.goneIsOff ? " Do that also if only its cable came out." : ""} An install broke off, and the unit may still hold a part of it. {f.route.whenGone && f.route.goneIsOff ? "The page goes on when it has seen the unit go. It can't see that if it was off before the page was loaded: " : "The page can't see that by itself: "}{off}</p>}
       <ol>{list(w.find)}{midi && <li>Choose the MIDI ports that the unit is on, if the page doesn't show them below.</li>}<li>Press the button here.{!practice && (silent ? " Nothing is written yet." : " The page only asks the unit who it is.")}</li></ol>
       {midi && (!my ? <div class="row"><button id="fw-midi" disabled={f.busy} onClick={() => void m.connect()}>Choose the MIDI ports</button></div>
         : m.link.elsewhere ? <div class="row"><button id="fw-take" onClick={() => m.link.takeOver()}>Another tab has the unit: take it over</button></div>
@@ -78,8 +79,8 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
         failed={(x) => (
           <div id="fw-failed">
             <p class="bad">{x.why}</p>
-            {!x.written ? <><p>Nothing was changed by this attempt.</p>{!job.unhurt && <p><b>The install that broke off before still has to be finished:</b> the unit may not start until it is.</p>}</> : <>
-              <p>{x.confirmed >= f.blocks ? (silent ? "Everything was sent, so the new firmware may be complete. Look at what the unit does." : f.past ? "The new firmware may be complete all the same. Look at what the unit does." : "Every block was confirmed, so the new firmware is probably complete; only the end failed.") : `It stopped after ${x.confirmed} of ${f.blocks} blocks. The firmware that was there is gone, so the unit may not start until this is done again.`} <Untested of={claims.recovery} /></p>
+            {!x.written ? <><p>Nothing was changed by this attempt.</p>{job.sentPart && f.route.powerCycle !== false && <p id="fw-part"><b>But the unit still holds a part of the file: switch it off first.</b> What came next would be taken for the rest of it.</p>}{!job.unhurt && <p><b>The install that broke off before still has to be finished:</b> the unit may not start until it is.</p>}</> : <>
+              <p>{x.cutOff ? "The page was closed in the last part, so it can't say how far it got. The new firmware may be complete. Look at what the unit does." : x.confirmed >= f.blocks ? (silent ? "Everything was sent, so the new firmware may be complete. Look at what the unit does." : "Every block was confirmed, so the new firmware is probably complete; only the end failed.") : `It stopped after ${x.confirmed} of ${f.blocks} blocks. The firmware that was there is gone, so the unit may not start until this is done again.`} <Untested of={claims.recovery} /></p>
               <ol>{list(w.broken ?? [])}<li>{f.past ? "Go through the steps again. They say when to go back to update mode." : <>{f.route.again} Then do the last two steps again: that starts from the beginning.</>}</li></ol></>}
             <button class="main" id="fw-again" onClick={() => f.again()}>{f.past ? "Start the steps again" : "Back to update mode"}</button>
           </div>
@@ -91,6 +92,7 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
       {asked}
       {m.mode === (practice ? "demo" : "unit") && m.linked && !m.stock && <p id="fw-answer" class="good" role="status">✓ Connected: {m.firmware} is on it. The panel is on the <a href="#play">Play</a> tab.</p>}
       {m.mode === (practice ? "demo" : "unit") && m.link.silent && <p id="fw-answer" class="bad" role="status">It doesn't answer. If the unit starts as usual, our firmware is not on it, or it isn't in the right mode: see the table below.</p>}
+      {!practice && m.mode === "unit" && m.link.linked && m.strange && <p id="fw-answer" class="bad" role="status">It answers, but as {m.firmware ?? "a firmware without a name"}: a firmware this page does not know. Load the page again to get the newest one.</p>}
       <p><b>First use:</b> {w.first}</p>
     </>,
   };
@@ -102,8 +104,9 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
         <button id="fw-demo" aria-pressed={practice} disabled={f.busy} onClick={() => f.begin(f.way, true)}>Practise on a pretend one</button>
       </div>
       {cant && <p class="unknown" id="no-usb"><b>{cant}</b> You can practise here.</p>}
-      {!practice && job.unasked && job.state.is === "none" && <p class="unknown" id="unasked-here"><b>The last install was sent to the end, but the unit hasn't answered this page since.</b> Connect it, and see what it says. If it doesn't start, do these steps again. <button class="small" id="unasked-ok" onClick={() => void job.runs()}>It starts as it should</button></p>}
+      {!practice && job.unasked && job.state.is === "none" && <p class="unknown" id="unasked-here"><b>The last install was sent to the end, but the unit hasn't answered this page since.</b> Connect it, and see what it says. If it doesn't start, do these steps again. <button class="small" id="unasked-ok" onClick={() => { f.ask(); void job.runs(); }}>It starts as it should</button></p>}
       {!practice && job.broke && job.state.is === "none" && <p class="unknown" id="hurt-here"><b>An install broke off on this computer, and hasn't been finished since.</b> Do these steps again: that finishes it, whichever of the two you choose.</p>}
+      {f.mustGo && f.canSayOff && !job.hurt && job.state.is === "none" && at !== "find" && <p class="unknown" id="part-here"><b>An install broke off on this computer. It had changed nothing yet, but the unit may still hold a part of the file.</b> The page sends it nothing until it has been switched off. {off}</p>}
       <Steps steps={walk.steps.map((s) => ({ id: s.id, name: more[s.id]?.name ?? NAMES[s.id] ?? s.id, note: s.id === "choose" ? (on ? "put ours on" : "go back") : (more[s.id]?.note ?? NOTES[s.id] ?? "done") }))} at={at} busy={f.busy} missing={walk.missing(at)[0] ?? ""} go={(id) => f.go(id)} next={() => f.next()}>
         {(more[at]?.view ?? step[at])?.()}
         {f.said && <p id="fw-said" class={f.said.bad ? "bad" : "good"} role={f.said.bad ? "alert" : "status"}>{f.said.text}</p>}
