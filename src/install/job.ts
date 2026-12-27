@@ -129,6 +129,10 @@ export class SendJob {
     this.stopping = sure !== false;
     this.o.tell();
   }
+  /** The unit has answered in normal use: it runs, so whatever broke off before has been put right. */
+  runs() {
+    if (!this.running && !this.held && this.hurt) this.mark(false);
+  }
   /** Its owner says what the unit showed in the end. */
   release(well: boolean) {
     if (this.state.is !== "failed" || !this.held) return;

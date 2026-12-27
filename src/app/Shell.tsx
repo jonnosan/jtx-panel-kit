@@ -4,7 +4,7 @@
  *  The tabs are in the address (#log), so Back goes to the tab before; a skip link jumps past the panel; arrow keys, Home and End move
  *  between tabs, which are one Tab stop. */
 import type { ComponentChildren } from "preact";
-import { useEffect } from "preact/hooks";
+import { useEffect, useLayoutEffect } from "preact/hooks";
 import type { Report } from "../core/report.js";
 import { Footer, type Sources } from "../view/Links.js";
 
@@ -46,7 +46,8 @@ export function Shell(p: ShellProps) {
     const at = tabOf(tabs, location.hash);
     if (at && at !== tab) go(at, true);
   }, []);
-  useEffect(() => {
+  // with the drawing, not a frame later: Back may come straight after a click
+  useLayoutEffect(() => {
     const pop = () => {
       if (go(tabOf(tabs, location.hash) ?? first, true) === false) write(tab);
     };
