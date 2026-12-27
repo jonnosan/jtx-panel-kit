@@ -58,6 +58,13 @@ describe("holdUnit: onHeld", () => {
     void fn!({});
     expect(told).toEqual(["none, after return", "got"]);
   });
+  it("without locks, a hold released at once is never told (R14 of a1905ad)", async () => {
+    const told: string[] = [];
+    const busy = new Session(answering().port, PING).busy;
+    holdUnit("w", busy, { locks: null, onHeld: () => told.push("told") })();
+    await sleep(5);
+    expect(told).toEqual([]);
+  });
   it("a release from inside onHeld lets go of the lock (R14 F2)", async () => {
     const busy = new Session(answering().port, PING).busy;
     let settled = false;

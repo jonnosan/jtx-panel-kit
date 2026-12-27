@@ -21,8 +21,10 @@ interface LocksLike {
 export function holdUnit(name: string, busy: Busy, o: { graceMs?: number; locks?: LocksLike | null; why?: string; onHeld?: () => void } = {}): () => void {
   const locks = o.locks === undefined ? ((globalThis.navigator as unknown as { locks?: LocksLike } | undefined)?.locks ?? null) : o.locks;
   if (!locks?.request) {
-    if (o.onHeld) queueMicrotask(o.onHeld); // after holdUnit has returned, as on the lock path
-    return () => undefined;
+    let letGo = false;
+    const told = o.onHeld;
+    if (told) queueMicrotask(() => void (letGo || told())); // after holdUnit has returned, and not once released, as on the lock path
+    return () => void (letGo = true);
   }
   const why = o.why ?? "Another tab of this page is using the unit. Close it, or wait until it lets go.";
   let free: (() => void) | null = null;
