@@ -213,4 +213,21 @@ describe("the unit a page works with", () => {
     expect(quick.link.message).toBe("");
     quick.link.stop();
   });
+  it("connects in Firefox, where opening tells of a change, and opening twice never ends", async () => {
+    const { midi } = box(), { link } = tab(`t${n++}`, midi), tell = () => midi.ears.forEach((e) => e({}));
+    let twice = 0;
+    for (const p of [midi.ins.get("u")!, midi.outs.get("u")!] as unknown as { connection: string; open(): Promise<void> }[]) {
+      p.connection = "closed";
+      p.open = () => {
+        if (p.connection === "open") return twice++, new Promise(() => undefined);
+        return wait(2).then(() => ((p.connection = "open"), tell()));
+      };
+    }
+    await link.connect();
+    await choose(link);
+    await wait(60);
+    await link.session!.run(async () => 0);
+    expect([link.ports!.link, link.linked, twice]).toEqual(["open", true, 0]);
+    link.stop();
+  });
 });

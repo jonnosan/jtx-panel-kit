@@ -20,6 +20,8 @@ export interface MidiPortLike {
   readonly name: string | null;
   readonly state: string;
   open?(): Promise<unknown>;
+  /** "open" once somebody has opened it */
+  readonly connection?: string;
 }
 export interface MidiInputLike extends MidiPortLike {
   addEventListener(type: "midimessage", fn: (e: { data: Uint8Array | null }) => void): void;
@@ -217,7 +219,8 @@ export class MidiPorts {
     if (!input || !output) return this.attach(null, null, "unplugged", chose);
     if (!chose && was === "open" && input.id === this.input?.id && output.id === this.output?.id) return;
     try {
-      await Promise.all([input.open?.(), output.open?.()]);
+      // only what isn't open: in Firefox open() on an open port never answers, and opening raises the change that leads here again
+      await Promise.all([input, output].map((p) => (p.connection === "open" ? undefined : p.open?.())));
     } catch {
       if (turn !== this.turn) return;
       this.problem = "The port would not open. Another program may be using it: close it and choose the port again.";
