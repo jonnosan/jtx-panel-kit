@@ -3,6 +3,14 @@
  *  (polling) run only when nothing else waits. After a missed answer, a new port or the same port back, nothing goes out but a
  *  ping until the ping is answered, so that a late reply can't be taken for the next request's. Nothing is repeated.
  *
+ *  A job that is running when the port comes back, or is changed, has no way on: another unit may be there now, or this one
+ *  switched off and on. Whatever it asks next fails with `PortBack` (a `NoAnswer`), and nothing goes out. Two ways past that:
+ *  - `goesOn`: the job may go on by itself (reading what is the same whenever it is read). The session pings first, then sends
+ *    what the job asked;
+ *  - the job sends the session's own ping and it is answered: it has looked who is there, and may tidy up or go on.
+ *  A job that also sends by itself (`port.send`) must ask `line()` before each message. What goes out beside the session, as a
+ *  firmware does (`MidiPorts.stream`), isn't touched by any of this: that stream ends at the first break and doesn't come back.
+ *
  *  `busy` (busy.ts) says why the unit can't take everything now: controls are refused while a reason holds them, polling and
  *  `held` jobs wait while a reason holds polling. With `ownOnly` (a unit that must hear nothing but the job) every job waits
  *  then but a long job's own (`job`). A job that may not run now but was taken from the queue before the reason began waits
@@ -18,6 +26,10 @@ export class NoAnswer extends Error {
     super("The unit did not answer");
     this.name = "NoAnswer";
   }
+}
+/** The port went away in the middle of a job and is back, or another was chosen: the job goes no further. */
+export class PortBack extends NoAnswer {
+  override message = "The MIDI connection was broken for a moment.";
 }
 /** Not sent, and why. */
 export class Refused extends Error {
@@ -51,25 +63,37 @@ export interface RunOptions {
   /** waits, as polling does, while busy holds polls (never sent into a long job or a unit that must hear nothing);
    *  otherwise in its turn, before polling */
   held?: boolean;
+  /** the port may go and come back in the middle of it: the session pings, and then it goes on. Without it the rest of the job
+   *  fails with `PortBack` */
+  goesOn?: boolean;
 }
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 interface Job {
   fn: (x: Exchange) => Promise<unknown>;
   key?: string;
   low: boolean;
   held: boolean;
+  goesOn: boolean;
   /** the long job (`job`) it belongs to: the only kind that runs while a reason holds polls */
   own?: object;
   done: (v: unknown) => void;
   fail: (e: unknown) => void;
 }
 
-export class Session {
+export class Session<A = unknown> {
   status: Status = { phase: "checking", busy: null, ms: 0 };
   readonly busy = new Busy();
+  /** What the last ping's answer said (its `match`: a build, a version), or null: this unit hasn't answered yet. It is there before
+   *  "ready" is told, and goes with the unit: unplugged, back, or another port chosen. A unit that only fell silent keeps it. */
+  answer: NonNullable<A> | null = null;
   private queue: Job[] = [];
   private running = false;
   private doubtful = true;
+  /** counts how often the port went or came back */
+  private breaks = 0;
+  /** for each job's exchange, the count at which it is open */
+  private sinces = new WeakMap<Exchange, () => number>();
   private abort: ((e: unknown) => void) | null = null;
   private listeners = new Set<(s: Status) => void>();
   /** the long jobs (`job`) open now */
@@ -78,11 +102,13 @@ export class Session {
 
   constructor(
     readonly port: Port,
-    private readonly ping: { message: Uint8Array; match: (m: Uint8Array) => unknown },
+    private readonly ping: { message: Uint8Array; match: (m: Uint8Array) => A | undefined },
     private readonly timeoutMs = 300,
     private readonly now: () => number = () => performance.now(),
     /** `ownOnly`: while a reason holds polls, only a long job's own work runs (without it, every job but polling and `held`) */
-    private readonly o: { refused?: ReadonlyMap<number, string>; ownOnly?: boolean } = {},
+    /** `heard`: told of `answer` each time a ping is answered, and with null when it goes. (A job that pings by itself has its own
+     *  answer in hand: it isn't told here) */
+    private readonly o: { refused?: ReadonlyMap<number, string>; ownOnly?: boolean; heard?(answer: NonNullable<A> | null): void } = {},
   ) {
     this.busy.subscribe(() => {
       this.set({ busy: this.busy.why });
@@ -115,7 +141,7 @@ export class Session {
     const held = o.control ? this.busy.holds("controls") : null;
     if (held) return Promise.reject(new Refused(held));
     return new Promise((done, fail) => {
-      const job: Job = { fn, low: o.low ?? false, held: o.held ?? false, done: done as Job["done"], fail, ...(o.key ? { key: o.key } : {}), ...(own ? { own } : {}) };
+      const job: Job = { fn, low: o.low ?? false, held: o.held ?? false, goesOn: o.goesOn ?? false, done: done as Job["done"], fail, ...(o.key ? { key: o.key } : {}), ...(own ? { own } : {}) };
       const at = o.key ? this.queue.findIndex((j) => j.key === o.key) : -1;
       if (at >= 0) this.queue.splice(at, 1)[0]?.done(undefined);
       this.queue.push(job);
@@ -125,14 +151,14 @@ export class Session {
 
   /** A long job: the unit to itself, controls refused and polling held until it ends; the tab warns before closing (guards.ts).
    *  Refused while any other reason is open: one at a time, and not while the unit plays or another tab has it. */
-  async job<T>(why: string, fn: (x: Exchange) => Promise<T>): Promise<T> {
+  async job<T>(why: string, fn: (x: Exchange) => Promise<T>, o: Pick<RunOptions, "goesOn"> = {}): Promise<T> {
     const other = this.busy.why;
     if (other) throw new Refused(other);
     const own = {};
     this.owners.add(own);
     const end = this.busy.begin(why, { job: true });
     try {
-      return (await this.enqueue(fn, {}, own)) as T;
+      return (await this.enqueue(fn, { ...(o.goesOn ? { goesOn: true } : {}) }, own)) as T;
     } finally {
       this.owners.delete(own);
       end();
@@ -170,7 +196,7 @@ export class Session {
             continue;
           }
         }
-        job.done(await job.fn((m, match, ms, soft) => this.exchange(m, match, ms, soft)));
+        job.done(await job.fn(this.exchangeOf(job.goesOn)));
       } catch (e) {
         job.fail(e);
       }
@@ -179,9 +205,42 @@ export class Session {
     for (const r of this.idlers.splice(0)) r();
   }
   private async recover() {
-    await this.exchange(this.ping.message, (m) => this.ping.match(m) ?? undefined);
+    this.hear((await this.exchange(this.ping.message, (m) => this.ping.match(m) ?? undefined)) as NonNullable<A>);
     this.doubtful = false;
     this.set({ phase: "ready" });
+  }
+  private hear(answer: NonNullable<A> | null) {
+    if (answer === null && this.answer === null) return;
+    this.answer = answer;
+    this.o.heard?.(answer);
+  }
+  /** What one job asks with: shut once the port has gone or come back since the job began (see the top of this file). */
+  private exchangeOf(goesOn: boolean): Exchange {
+    let since = this.breaks;
+    const x: Exchange = (message, match, ms, soft) => {
+      const now = this.breaks, away = this.status.phase === "unplugged" || this.status.phase === "closed";
+      if (since === now || away) return this.exchange(message, match, ms, soft);
+      const open = <T>(v: T) => ((since = now), v);
+      if (sameBytes(message, this.ping.message)) return this.exchange(message, match, ms, soft).then(open);
+      if (!goesOn) return Promise.reject(new PortBack());
+      return (this.doubtful ? this.recover() : Promise.resolve()).then(open).then(() => x(message, match, ms, soft));
+    };
+    this.sinces.set(x, () => since);
+    return x;
+  }
+  /** For a job that also sends by itself: `line(x)`, with the `x` that the job was given, is broken once the port has gone or come back, and whole
+   *  again when `x` is (after a ping that was answered). `check` throws `PortBack` while it is broken: ask it before each message. Without
+   *  `x`, for what only sends, under its own `busy` reason: broken from the first break on, for good. */
+  line(x?: Exchange): { readonly broken: boolean; check(): void } {
+    const begun = this.breaks, since = (x && this.sinces.get(x)) ?? (() => begun), broken = () => since() !== this.breaks || this.status.phase === "unplugged" || this.status.phase === "closed";
+    return {
+      get broken() {
+        return broken();
+      },
+      check() {
+        if (broken()) throw new PortBack();
+      },
+    };
   }
   private exchange<T>(message: Uint8Array, match: (m: Uint8Array) => T | undefined, ms = this.timeoutMs, soft = false): Promise<T> {
     const phase = this.status.phase;
@@ -211,19 +270,25 @@ export class Session {
   unplugged() {
     if (this.status.phase === "closed") return;
     this.doubtful = true;
+    this.breaks++;
     for (const j of this.queue.splice(0)) j.fail(new NoAnswer());
     this.abort?.(new NoAnswer());
+    this.hear(null);
     this.set({ phase: "unplugged" });
   }
-  /** The same port is back, or the owner chose another: nothing but a ping until the unit answers. */
+  /** The same port is back, or the owner chose another: nothing but a ping until the unit answers, and a job that is running goes
+   *  no further (`goesOn` and the top of this file). */
   recheck() {
     if (this.status.phase === "closed") return;
     this.doubtful = true;
+    this.breaks++;
+    this.hear(null);
     this.set({ phase: "checking" });
   }
   close() {
     for (const j of this.queue.splice(0)) j.fail(new NoAnswer());
     this.abort?.(new NoAnswer());
+    this.hear(null);
     this.set({ phase: "closed" });
     this.port.close();
   }

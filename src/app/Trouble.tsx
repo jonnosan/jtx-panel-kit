@@ -16,7 +16,7 @@ export function Trouble({ link, causes, title = "It does not answer", hint }: {
   if (!link.silent) return null;
   return (
     <section id="trouble">
-      {link.ports && <><h2>Which ports</h2><PortPicker ports={link.ports} />{hint}</>}
+      {link.ports && <><h2>Which ports</h2><PortPicker ports={link.ports} locked={link.holds ? `Not now: ${link.holds}.` : ""} />{hint}</>}
       {(!link.ports || link.ports.link === "open") && <><h2>{title}</h2>{causes}<p class="mute">The page sends nothing but a question, once a second, and goes on by itself when the unit answers.</p></>}
     </section>
   );

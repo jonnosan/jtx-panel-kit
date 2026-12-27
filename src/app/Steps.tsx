@@ -1,5 +1,9 @@
 /** Steps in order, the open one unfolded in its place: done ones can be gone back to, later ones wait. Which step is open, what it still
- *  lacks and whether anything may be clicked is the page's to know. */
+ *  lacks and whether anything may be clicked is the page's to know.
+ *
+ *  Ids that it takes, and that the page's own parts must not have: `step-ID` for each step's `<li>`, `step` for the open one's body, and
+ *  `back`, `next`, `missing` below it. They stay as they are, since pages and their tests use them. So a step called "send" and a button
+ *  with the id "step-send" clash: `getElementById` and a test's `#step-send` find the first, the whole step. */
 import type { ComponentChildren } from "preact";
 
 export interface StepInfo {

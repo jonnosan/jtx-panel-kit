@@ -7,17 +7,21 @@
 //
 // Plain JavaScript, since Node loads it from node_modules as it is.
 import { execSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 
 // Once loaded, the page fetches nothing. worker-src: the kit's timer worker, which keeps time in a hidden tab. blob: pictures and sounds the
 // page itself makes.
 export const POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
-/** @param {string} here the config's own import.meta.url @param {{ policy?: string, notices?: string, demoOnly?: boolean }} [o]
- *  `demoOnly`: for the single file (single.mjs), which has the demo unit and no way to a real one: the page sees `__DEMO_ONLY__` */
-export function panel(here, { policy = POLICY, notices = "./THIRD-PARTY.md", demoOnly = false } = {}) {
+/** @param {string} here the config's own import.meta.url @param {{ policy?: string, notices?: string, demoOnly?: boolean, files?: Record<string, string> }} [o]
+ *  `demoOnly`: for the single file (single.mjs), which has the demo unit and no way to a real one: the page sees `__DEMO_ONLY__`.
+ *  `files`: files of the repo that have an address of their own, without a copy in public/: `{ "dsp/": "./dsp/*.syx", "patch.syx": "./out/a.syx" }`.
+ *  An address that ends in "/" is a folder, and its files keep their names; the `*` stands for any part of a file's name. Nothing there: the
+ *  build fails. They are not in the single file */
+export function panel(here, { policy = POLICY, notices = "./THIRD-PARTY.md", demoOnly = false, files = {} } = {}) {
   const file = (f) => new URL(f, here), read = (f) => readFileSync(file(f), "utf8");
   const version = JSON.parse(read("./package.json")).version;
+  const statics = () => demoOnly ? new Map() : new Map(Object.entries(files).flatMap(([to, from]) => found(file, to, from)));
   let commit = "";
   try {
     commit = ` (${execSync("git rev-parse --short HEAD", { cwd: file("."), stdio: ["ignore", "pipe", "ignore"] }).toString().trim()})`;
@@ -39,6 +43,21 @@ export function panel(here, { policy = POLICY, notices = "./THIRD-PARTY.md", dem
         },
       },
       {
+        name: "panel-files",
+        generateBundle() {
+          for (const [fileName, from] of statics()) this.emitFile({ type: "asset", fileName, source: readFileSync(from) });
+        },
+        // the dev server has them at the same addresses
+        configureServer(server) {
+          server.middlewares.use((q, answer, next) => {
+            const from = statics().get(decodeURIComponent((q.url ?? "").split("?")[0]).slice(1));
+            if (!from) return next();
+            answer.setHeader("Content-Type", "application/octet-stream");
+            answer.end(readFileSync(from));
+          });
+        },
+      },
+      {
         name: "panel-licences",
         apply: "build",
         generateBundle() {
@@ -53,4 +72,18 @@ export function panel(here, { policy = POLICY, notices = "./THIRD-PARTY.md", dem
     build: { target: "es2022", outDir: demoOnly ? "dist/demo-parts" : "dist", emptyOutDir: true, sourcemap: false, assetsInlineLimit: 0, modulePreload: { polyfill: false } },
     test: { include: ["tests/**/*.test.{ts,tsx}"], environment: "node" },
   };
+}
+
+/** One line of `files`: [address, URL of the file] for each. */
+function found(file, to, from) {
+  const cut = from.lastIndexOf("/") + 1, folder = from.slice(0, cut) || "./", [head, tail, more] = from.slice(cut).split("*");
+  if (/^\/|\.\./.test(to) || more !== undefined || from.slice(0, cut).includes("*")) throw new Error(`files: "${to}": "${from}" can't be read`);
+  if (tail === undefined) {
+    if (!existsSync(file(from))) throw new Error(`files: ${from} isn't there`);
+    return [[to.endsWith("/") ? to + head : to, file(from)]];
+  }
+  if (!to.endsWith("/")) throw new Error(`files: "${to}" must end in "/" to hold ${from}`);
+  const names = readdirSync(file(folder)).filter((n) => !n.startsWith(".") && n.length >= head.length + tail.length && n.startsWith(head) && n.endsWith(tail)).sort();
+  if (!names.length) throw new Error(`files: ${from} finds nothing`);
+  return names.map((n) => [to + n, new URL(encodeURIComponent(n), file(folder))]);
 }

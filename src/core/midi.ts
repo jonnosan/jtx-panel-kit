@@ -110,6 +110,8 @@ export class MidiPorts {
   problem = "";
   /** messages not sent because no port was there */
   unsent = 0;
+  /** the last choice was refused (`guard`): the ports are what they were */
+  refused = false;
   readonly port: Port;
   private readonly key: string | null;
   private input: MidiInputLike | null = null;
@@ -117,6 +119,7 @@ export class MidiPorts {
   private ears = new Set<(m: Uint8Array) => void>();
   private watchers = new Set<(link: Link, back: boolean) => void>();
   private listWatchers = new Set<() => void>();
+  private guards = new Set<(side: Side, id: string | null) => boolean | void>();
   /** a remembered name whose port isn't there yet */
   private wanted: Record<Side, string | null> = { input: null, output: null };
   /** another port had the chosen one's name while both were there */
@@ -181,8 +184,17 @@ export class MidiPorts {
       if (named.length === 1) this.chosen[side] = named[0] as Choice;
     }
   }
-  /** The owner's own choice; nothing else ever changes it. null: none. */
+  /** Asked before the owner's choice changes a port, while the old one is still there: false refuses it, and tells the owner why.
+   *  Else it is the moment to let go of keys and notes on the unit that is left. It must send at once (`Keys.releaseAtOnce`,
+   *  `port.send`): nothing is waited for. `Link` has one already (its `leave`). */
+  guard(fn: (side: Side, id: string | null) => boolean | void) {
+    this.guards.add(fn);
+    return () => void this.guards.delete(fn);
+  }
+  /** The owner's own choice; nothing else ever changes it. null: none. A `guard` may refuse it (`refused`). */
   choose(side: Side, id: string | null): Promise<void> {
+    this.refused = [...this.guards].some((g) => g(side, id) === false);
+    if (this.refused) return Promise.resolve();
     this.chosen[side] = id === null ? null : (this.ports(side).find((p) => p.id === id) ?? null);
     this.wanted[side] = null;
     this.twin[side] = false;
@@ -266,5 +278,6 @@ export class MidiPorts {
     this.attach(null, null, "none", false);
     this.watchers.clear();
     this.listWatchers.clear();
+    this.guards.clear();
   }
 }

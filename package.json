@@ -10,6 +10,7 @@
     "dev": "vite",
     "dev:sr18": "APP=sr18 vite",
     "build": "APP=ave100 vite build && APP=sr18 vite build",
+    "build:parts": "vite build tests/parts --config tests/parts/vite.config.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p .",
     "single": "APP=ave100 vite build && node tools/single.mjs"

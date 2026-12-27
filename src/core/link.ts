@@ -4,6 +4,7 @@
  *  - only the owner's click asks the browser for MIDI, and what it says no with is told in words;
  *  - nothing at all is sent until the unit is this tab's (guards.ts, `holdUnit`), and then only a ping until it has answered;
  *  - what the device's code began (keys, polling) ends before the session does, and may still send its last messages;
+ *  - the owner can't change the ports while a long job runs, and before they are changed the unit that is left may be told (`leave`);
  *  - another tab may ask for the unit (`takeOver`): it gets it unless a long job runs here.
  *
  *  The device gives its session and what to do with it (`begin`); the page listens to `state`. */
@@ -32,6 +33,10 @@ export interface LinkOptions {
   /** the very last moment, with nothing waited for any more: what must still reach the unit goes out at once (`Keys.releaseAtOnce`). Only while
    *  the unit answers */
   last?(): void;
+  /** The owner is choosing another port, and the one that is there still works: let go of keys and notes on the unit that is left. At once, in
+   *  messages that need no answer (`Keys.releaseAtOnce`), since the port is changed right after. Called whether or not that unit has
+   *  answered, but never for a unit that another tab holds. */
+  leave?(): void;
   /** the storage key of the ports, if not the kit's own */
   remember?: string;
   /** seconds a message to the owner stays */
@@ -159,6 +164,11 @@ export class Link {
         this.tell();
       }),
     ));
+    this.offs.push(ports.guard(() => {
+      if (this.refuse()) return false;
+      if (this.ends && ports.link === "open") this.o.leave?.();
+      return true;
+    }));
     const s = this.session;
     if (ports.link === "open") s?.recheck();
     else s?.unplugged();

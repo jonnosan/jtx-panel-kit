@@ -1,0 +1,117 @@
+"""The parts that only a browser can test (tests/parts/): the question, the file button, dragging, a control in an SVG by the keyboard, and
+a built page's files at fixed addresses. The page has no MIDI, and the browser is given none.
+
+    npm run build:parts
+    uv run --no-project --with playwright python tests/parts.py
+"""
+import functools
+import http.server
+import sys
+import threading
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+SHOTS = ROOT / "shots"
+SHOTS.mkdir(exist_ok=True)
+bad = 0
+
+
+def check(what, got, want):
+    global bad
+    bad += got != want
+    print("  ok  " if got == want else "  FAIL", what, "" if got == want else f": {got!r}, not {want!r}")
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(ROOT / "dist/parts")))
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+SITE = f"http://127.0.0.1:{srv.server_port}/index.html"
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(channel="chrome", headless=True)
+    p = browser.new_page(viewport={"width": 900, "height": 700})
+    p.add_init_script("navigator.requestMIDIAccess = () => Promise.reject(new Error('no MIDI in tests'));")
+    errors = []
+    p.on("pageerror", lambda e: errors.append(str(e)))
+    p.on("console", lambda m: m.type in ("error", "warning") and errors.append(m.text))
+    p.goto(SITE)
+    said = lambda: p.inner_text("#said")
+    focus = lambda: p.evaluate("document.activeElement?.id")
+    settle = lambda: p.wait_for_timeout(150)
+
+    print("a question")
+    p.click("#ask")
+    check("the safe answer has the focus", focus(), "answer-no")
+    p.screenshot(path=str(SHOTS / "parts-question.png"))
+    p.click("#answer-extra")
+    check("something else can be done first, and it stays", (said(), p.locator("#question").is_visible()), ("saved", True))
+    p.keyboard.press("Escape")
+    settle()
+    check("Escape is no, and the focus goes back", (said(), p.locator("#question").count(), focus()), ("saved, 1 false", 0, "ask"))
+    p.keyboard.press("Enter")
+    p.keyboard.press("Enter")
+    settle()
+    check("Enter is no", said(), "saved, 1 false, 1 false")
+    p.click("#ask")
+    p.click("#answer-yes")
+    settle()
+    check("yes is yes", said(), "saved, 1 false, 1 false, 1 true")
+    p.click("#ask")
+    p.evaluate("document.querySelector('#question').close()")
+    settle()
+    check("closed by the browser is no", (said().endswith("1 true, 1 false"), p.locator("#question").count()), (True, 0))
+    p.click("#ask-two")
+    p.locator("#question-text", has_text="Question 2").wait_for()
+    settle()
+    check("a second question stands, though the first was closed for it", (said().endswith("1 false, 1 false"), p.locator("#question").is_visible(), focus()), (True, True, "answer-no"))
+    p.click("#answer-yes")
+    settle()
+    check("and is answered for itself", said().endswith("1 false, 2 true"), True)
+
+    print("a file")
+    one = {"name": "a.txt", "mimeType": "text/plain", "buffer": b"x"}
+    p.set_input_files("#file", one)
+    p.set_input_files("#file", one)
+    check("the same file twice", said().endswith("file a.txt, file a.txt"), True)
+    check("off is off", p.locator("#file-off").is_disabled(), True)
+
+    print("a control of the page's own")
+    box = p.locator("#knob").bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    p.mouse.move(x, y)
+    p.mouse.down()
+    p.mouse.move(x, y - 10)
+    p.mouse.move(-50, -300)
+    p.mouse.move(x + 400, y - 30)
+    p.mouse.up()
+    p.mouse.move(x, y + 50)
+    check("dragged also outside the page, until it is let go", (p.inner_text("#value"), said().endswith("held, let go")), ("94", True))
+    p.focus("#fixed")
+    p.keyboard.press("Tab")
+    check("the Tab key reaches a control in an SVG", focus(), "knob")
+    p.keyboard.press("ArrowUp")
+    p.keyboard.press("PageDown")
+    check("arrow keys are steps", p.inner_text("#value"), "85")
+    p.evaluate("location.hash = 'gone'")
+    p.mouse.move(x, y)
+    p.mouse.down()
+    p.wait_for_timeout(250)
+    p.mouse.move(x, y - 5)
+    p.mouse.up()
+    settle()
+    check("let go of although the control went away meanwhile", (p.locator("#knob").count(), said().endswith("held, let go")), (0, True))
+
+    print("the build")
+    check("a file at its address", p.request.get(SITE.replace("index.html", "files/one.txt")).text(), "a file with an address of its own\n")
+    check("the content policy is in", "default-src 'none'" in p.request.get(SITE).text(), True)
+    check("nothing said in the console", errors, [])
+    browser.close()
+
+print("all fine" if not bad else f"{bad} wrong")
+sys.exit(bool(bad))
