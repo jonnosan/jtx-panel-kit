@@ -3,7 +3,10 @@
  *  its data file gives the rules (`KeyRules`, from `keyRules`).
  *
  *  - **Down and up.** A key's down is sent when it goes down on the page and its up when it comes up. An up is sent only for a
- *    key whose down went out. Every send names its code, so the session refuses refused codes too.
+ *    key whose down went out, and is not even queued for a key whose down was refused or never asked for (a queued job makes
+ *    a doubtful session ping). Every send names its code, so the session refuses refused codes too.
+ *  - **Ups wait** while the session's busy holds polling only in a session made with `ownOnly` (a unit that must hear nothing
+ *    but the job): they go when it ends. Otherwise they go in their turn, also while busy.
  *  - **An up is owed** from when it is asked for until it was answered, or its sender said something else than "no answer". While it is owed it
  *    goes out again each time the unit answers again, however often it falls silent in between, unless the key was pressed anew.
  *  - **Refused** codes are never sent, down, up, latched or as a wheel step; the panel draws them out of reach with the reason.
@@ -12,6 +15,7 @@
  *  - **Tap** (`rules.tap`). A key let go within `afterMs` goes out as ONE session job, down, `forMs`, up, so no poll and no other
  *    key can get between: for a unit where a key held a little too long does something else. Its down waits until the key is let
  *    go, is held longer than `afterMs`, or another key or knob is used (then it is the one held under it).
+ *  - **Forget** (`forget`): the unit restarts (an update), so it holds nothing: what is held, owed or queued is dropped, unsent.
  *  - **The page lets go by itself** of every held key and drops the wheel's steps: when the stop key is pressed (before it is
  *    sent), when busy begins (the ups still go), when the unit stops answering or the port goes (nothing can be sent then: the
  *    page says the unit may still hold the key), when the tab closes (`releaseAtOnce`), and of a key held down by hand for longer
@@ -118,8 +122,12 @@ export class Keys {
   private owed = new Set<number>();
   /** of those, the ones with a job in the queue or running */
   private going = new Set<number>();
+  /** downs in the queue or running, by code: their up may still be owed */
+  private downing = new Map<number, number>();
   /** how often `lost` has let go of everything */
   private losses = 0;
+  /** how often `forget` has: a down or tap queued before it sends nothing */
+  private forgets = 0;
   private offs: (() => void)[] = [];
 
   constructor(private readonly session: Session, private readonly send: KeySender, readonly rules: KeyRules) {
@@ -199,9 +207,11 @@ export class Keys {
   }
   private goDown(code: number) {
     const turned = this.turnedSoFar();
-    const latch = this.latched.has(code), losses = this.losses;
+    const latch = this.latched.has(code), losses = this.losses, forgets = this.forgets;
+    this.downing.set(code, (this.downing.get(code) ?? 0) + 1);
     this.session
       .run(async (x) => {
+        if (forgets !== this.forgets) return; // the unit restarted while this waited (`forget`)
         await this.stepsFirst(x, turned);
         // the unit fell silent while this waited, and `lost` let go of the latch: nobody would send this down's up
         if (latch && losses !== this.losses && !this.latched.has(code)) return;
@@ -219,8 +229,14 @@ export class Keys {
         this.isDown.add(code);
         this.changed();
       }, { control: true, code })
+      .finally(() => this.doneDown(code))
       .catch((e) => this.unpaid(code, e));
     this.changed();
+  }
+  private doneDown(code: number) {
+    const n = (this.downing.get(code) ?? 1) - 1;
+    if (n > 0) this.downing.set(code, n);
+    else this.downing.delete(code);
   }
   up(code: number) {
     this.clearTimer(code);
@@ -278,6 +294,18 @@ export class Keys {
     this.pending.clear();
     return ok;
   }
+  /** The unit is restarting (an update): it holds no key afterwards, so nothing is let go. Every held, latched or owed key is
+   *  forgotten, the wheel's steps dropped, and the downs, taps and ups still queued send nothing. */
+  forget() {
+    this.forgets++;
+    this.isDown.clear();
+    this.latched.clear();
+    this.owed.clear();
+    for (const c of [...this.timers.keys()]) this.clearTimer(c);
+    this.dropWaiting();
+    this.dropWheel();
+    this.changed();
+  }
   dispose() {
     for (const off of this.offs.splice(0)) off();
     for (const c of [...this.timers.keys()]) this.clearTimer(c);
@@ -288,9 +316,10 @@ export class Keys {
   /** Down and up as one job: nothing else goes out between them. */
   private tapNow(code: number) {
     this.changed();
-    const turned = this.turnedSoFar();
+    const turned = this.turnedSoFar(), forgets = this.forgets;
     this.session
       .run(async (x) => {
+        if (forgets !== this.forgets) return;
         await this.stepsFirst(x, turned);
         await this.sureDown(x, code);
         const ms = this.rules.tap?.forMs ?? 0;
@@ -350,6 +379,8 @@ export class Keys {
     this.owed.delete(code);
   }
   private queueUp(code: number) {
+    // no down went out nor is on its way (refused, or never asked for): nothing to let go, and no job to queue
+    if (!this.isDown.has(code) && !this.downing.has(code)) return;
     const turned = this.turnedSoFar();
     this.session
       .run(async (x) => {

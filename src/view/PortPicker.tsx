@@ -1,10 +1,11 @@
-/** Choosing the MIDI ports: input and output apart, nothing chosen for the owner, and the link in words. */
+/** Choosing the MIDI ports: input and output apart, nothing chosen for the owner, and the link in words. `locked`: why the
+ *  ports can't be changed just now (a job is sending), or "": the choice is shown, not offered. */
 import { useEffect, useReducer } from "preact/hooks";
 import type { MidiPorts, Side } from "../core/midi.js";
 
 const WORDS = { none: "Choose the unit's input and output.", open: "Open.", unplugged: "Unplugged: the page waits for the same port to come back, and sends nothing meanwhile.", failed: "" } as const;
 
-export function PortPicker({ ports, onChoose }: { ports: MidiPorts; onChoose?: (side: Side, name: string | null) => void }) {
+export function PortPicker({ ports, onChoose, locked = "" }: { ports: MidiPorts; onChoose?: (side: Side, name: string | null) => void; locked?: string }) {
   const [, again] = useReducer((n: number) => n + 1, 0);
   useEffect(() => ports.watch(() => again(0)), [ports]);
   const one = (side: Side, label: string) => {
@@ -13,7 +14,7 @@ export function PortPicker({ ports, onChoose }: { ports: MidiPorts; onChoose?: (
     return (
       <label class="pick">
         {label}
-        <select id={`port-${side}`} value={now?.id ?? ""} onChange={(e) => {
+        <select id={`port-${side}`} value={now?.id ?? ""} disabled={!!locked} title={locked || undefined} onChange={(e) => {
           const id = e.currentTarget.value || null;
           void ports.choose(side, id).then(() => (onChoose?.(side, ports.chosen[side]?.name ?? null), again(0)));
         }}>
@@ -29,6 +30,7 @@ export function PortPicker({ ports, onChoose }: { ports: MidiPorts; onChoose?: (
       {one("output", "To the unit (output)")}
       {one("input", "From the unit (input)")}
       <p class={ports.link === "failed" ? "bad" : "muted"} role="status">{ports.link === "failed" ? ports.problem : WORDS[ports.link]}</p>
+      {locked && <p class="muted" id="ports-locked">{locked}</p>}
     </div>
   );
 }

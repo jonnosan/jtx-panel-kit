@@ -3,9 +3,12 @@
  *  (polling) run only when nothing else waits. After a missed answer, a new port or the same port back, nothing goes out but a
  *  ping until the ping is answered, so that a late reply can't be taken for the next request's. Nothing is repeated.
  *
- *  `busy` (busy.ts) says why the unit can't take everything now: controls are refused while a reason holds them, polling
- *  waits. `job` runs a long job with the unit to itself. Codes the device's data file refuses are refused here too, whatever
- *  path they come by, as long as the caller names the code (`Keys` always does). */
+ *  `busy` (busy.ts) says why the unit can't take everything now: controls are refused while a reason holds them, polling and
+ *  `held` jobs wait while a reason holds polling. With `ownOnly` (a unit that must hear nothing but the job) every job waits
+ *  then but a long job's own (`job`). A job that may not run now but was taken from the queue before the reason began waits
+ *  again after its ping, if the session had to ping first. `job` runs a long job with the unit to itself. Codes the device's
+ *  data file refuses are refused here too, whatever path they come by, as long as the caller names the code (`Keys` always
+ *  does). */
 import { Busy } from "./busy.js";
 import type { Port } from "./port.js";
 import { later } from "./timer.js";
@@ -45,12 +48,18 @@ export interface RunOptions {
   control?: boolean;
   /** the device code it sends: refused if the data file refuses it */
   code?: number;
+  /** waits, as polling does, while busy holds polls (never sent into a long job or a unit that must hear nothing);
+   *  otherwise in its turn, before polling */
+  held?: boolean;
 }
 
 interface Job {
   fn: (x: Exchange) => Promise<unknown>;
   key?: string;
   low: boolean;
+  held: boolean;
+  /** the long job (`job`) it belongs to: the only kind that runs while a reason holds polls */
+  own?: object;
   done: (v: unknown) => void;
   fail: (e: unknown) => void;
 }
@@ -63,13 +72,17 @@ export class Session {
   private doubtful = true;
   private abort: ((e: unknown) => void) | null = null;
   private listeners = new Set<(s: Status) => void>();
+  /** the long jobs (`job`) open now */
+  private owners = new Set<object>();
+  private idlers: (() => void)[] = [];
 
   constructor(
     readonly port: Port,
     private readonly ping: { message: Uint8Array; match: (m: Uint8Array) => unknown },
     private readonly timeoutMs = 300,
     private readonly now: () => number = () => performance.now(),
-    private readonly o: { refused?: ReadonlyMap<number, string> } = {},
+    /** `ownOnly`: while a reason holds polls, only a long job's own work runs (without it, every job but polling and `held`) */
+    private readonly o: { refused?: ReadonlyMap<number, string>; ownOnly?: boolean } = {},
   ) {
     this.busy.subscribe(() => {
       this.set({ busy: this.busy.why });
@@ -92,6 +105,9 @@ export class Session {
 
   /** Resolves to undefined if a newer job with the same key took its place. */
   run<T>(fn: (x: Exchange) => Promise<T>, o: RunOptions = {}): Promise<T | undefined> {
+    return this.enqueue(fn, o);
+  }
+  private enqueue<T>(fn: (x: Exchange) => Promise<T>, o: RunOptions, own?: object): Promise<T | undefined> {
     const phase = this.status.phase;
     if (phase === "closed" || phase === "unplugged") return Promise.reject(new NoAnswer());
     const no = o.code !== undefined ? this.refused(o.code) : undefined;
@@ -99,7 +115,7 @@ export class Session {
     const held = o.control ? this.busy.holds("controls") : null;
     if (held) return Promise.reject(new Refused(held));
     return new Promise((done, fail) => {
-      const job: Job = { fn, low: o.low ?? false, done: done as Job["done"], fail, ...(o.key ? { key: o.key } : {}) };
+      const job: Job = { fn, low: o.low ?? false, held: o.held ?? false, done: done as Job["done"], fail, ...(o.key ? { key: o.key } : {}), ...(own ? { own } : {}) };
       const at = o.key ? this.queue.findIndex((j) => j.key === o.key) : -1;
       if (at >= 0) this.queue.splice(at, 1)[0]?.done(undefined);
       this.queue.push(job);
@@ -112,30 +128,54 @@ export class Session {
   async job<T>(why: string, fn: (x: Exchange) => Promise<T>): Promise<T> {
     const other = this.busy.why;
     if (other) throw new Refused(other);
+    const own = {};
+    this.owners.add(own);
     const end = this.busy.begin(why, { job: true });
     try {
-      return (await this.run(fn)) as T;
+      return (await this.enqueue(fn, {}, own)) as T;
     } finally {
+      this.owners.delete(own);
       end();
     }
+  }
+  /** Resolves once no job is running (one already under way finishes first; what waits behind a reason stays waiting). For
+   *  a caller that talks to the port itself while its own reason holds the session: so that its first message can't fall
+   *  inside a job begun before it. */
+  idle(): Promise<void> {
+    if (!this.running) return Promise.resolve();
+    return new Promise((r) => this.idlers.push(r));
+  }
+  /** While a reason holds polls, polling and `held` jobs wait; with `ownOnly`, all but a long job's own work. */
+  private mayRun(j: Job, polls: boolean) {
+    if (!polls) return true;
+    return this.o.ownOnly ? !!j.own && this.owners.has(j.own) : !j.low && !j.held;
   }
 
   private async pump() {
     if (this.running) return;
     this.running = true;
     for (;;) {
-      let i = this.queue.findIndex((j) => !j.low);
-      if (i < 0 && !this.busy.holds("polls")) i = 0;
+      const polls = !!this.busy.holds("polls");
+      let i = this.queue.findIndex((j) => (polls ? this.mayRun(j, true) : !j.low));
+      if (i < 0 && !polls) i = 0;
       const job = i < 0 ? undefined : this.queue.splice(i, 1)[0];
       if (!job) break;
       try {
-        if (this.doubtful) await this.recover();
+        if (this.doubtful) {
+          await this.recover();
+          // a reason began while the ping was out: the job waits for it, at the front, as it was
+          if (!this.mayRun(job, !!this.busy.holds("polls"))) {
+            this.queue.unshift(job);
+            continue;
+          }
+        }
         job.done(await job.fn((m, match, ms, soft) => this.exchange(m, match, ms, soft)));
       } catch (e) {
         job.fail(e);
       }
     }
     this.running = false;
+    for (const r of this.idlers.splice(0)) r();
   }
   private async recover() {
     await this.exchange(this.ping.message, (m) => this.ping.match(m) ?? undefined);

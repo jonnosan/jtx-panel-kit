@@ -2,7 +2,8 @@
  *
  *  - `holdUnit`: a Web Lock, so one tab drives a unit at a time. Held for as long as the page is connected. If another tab has
  *    it, the page waits `graceMs` (that tab may be letting go: a reload) and then says busy ("another tab ...") until it gets it.
- *    A Web Lock reaches only the tabs of one address: two different pages on one unit can't see each other.
+ *    A Web Lock reaches only the tabs of one address: two different pages on one unit can't see each other. `onHeld` is told
+ *    once the lock is this tab's (at once where the browser has no locks): start anything that sends by itself only then.
  *  - `guardJobs`: while a long job runs (`Session.job`), the screen is kept awake (taken again when the tab comes back, since the
  *    browser drops it when hidden) and closing the tab asks first.
  *  - `warnOnLeave`, `KeepAwake` on their own. `yieldNow` is in timer.ts. */
@@ -17,9 +18,12 @@ interface LocksLike {
 }
 
 /** Take the unit's lock and keep it until the returned function is called. `busy` says so while another tab has it. */
-export function holdUnit(name: string, busy: Busy, o: { graceMs?: number; locks?: LocksLike | null; why?: string } = {}): () => void {
+export function holdUnit(name: string, busy: Busy, o: { graceMs?: number; locks?: LocksLike | null; why?: string; onHeld?: () => void } = {}): () => void {
   const locks = o.locks === undefined ? ((globalThis.navigator as unknown as { locks?: LocksLike } | undefined)?.locks ?? null) : o.locks;
-  if (!locks?.request) return () => undefined;
+  if (!locks?.request) {
+    o.onHeld?.();
+    return () => undefined;
+  }
   const why = o.why ?? "Another tab of this page is using the unit. Close it, or wait until it lets go.";
   let free: (() => void) | null = null;
   let gone = false;
@@ -30,6 +34,7 @@ export function holdUnit(name: string, busy: Busy, o: { graceMs?: number; locks?
     end?.();
     end = null;
     if (gone) return Promise.resolve(true);
+    o.onHeld?.();
     return new Promise<boolean>((r) => (free = () => r(true)));
   };
   void locks.request(name, { ifAvailable: true }, async (lock) => {

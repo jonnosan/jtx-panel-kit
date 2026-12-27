@@ -5,7 +5,7 @@ Shared parts for browser panels of MIDI devices, and two users of them: a mock-u
 
 | ID | Folder | What it is |
 |---|---|---|
-| K1 | `src/core/` | no device and no UI library: `port` (one message in or out, reassembler, `Inbox` with recv and drain, log tap), `midi` (Web MIDI and the choice of ports), `timer` (worker timers, `yieldNow`), `monitor` (ping, peek, poke, call), `memory` (memory proven free), `session` (one request at a time, busy, refused codes, ping after a missed answer), `busy`, `keys` (held keys, latch, taps, data wheel and endless knobs), `pixels` (a pixel screen's picture), `guards` (Web Lock, wake lock, beforeunload), `poller`, `simulator`, `log`, `report` (a GitHub issue, filled in) |
+| K1 | `src/core/` | no device and no UI library: `port` (one message in or out, reassembler, `Inbox` with recv and drain, log tap), `midi` (Web MIDI and the choice of ports), `timer` (worker timers, `yieldNow`), `monitor` (ping, peek, poke, call), `memory` (memory proven free), `session` (one request at a time, busy, refused codes, ping after a missed answer, `ownOnly`, `idle`), `busy`, `keys` (held keys, latch, taps, data wheel and endless knobs, `forget`), `pixels` (a pixel screen's picture), `guards` (Web Lock, wake lock, beforeunload), `poller`, `simulator`, `log`, `report` (a GitHub issue, filled in) |
 | K2 | `src/view/` | `Panel.tsx` draws a panel from a data file: knobs, switches, buttons, pads, keys that go down and up, a data wheel, endless knobs that click, a text screen, a pixel screen, a touchpad, lights by colour or by brightness; `LogView.tsx` the MIDI log tab; `PortPicker.tsx` the choice of ports; `Links.tsx` the footer for every tab (report a bug, the firmware's source, the page's source) and a bug link for the log and Help |
 | K3 | `apps/ave100/` | `panel.json` (controls, lights, events, positions), `device.ts` (messages), `unit.ts` (demo unit), `sound.ts` (its singer), the pages |
 | K4 | `apps/sr18/` | `panel.json` (48 keys, pads, screen, dial, rules, memory proven free), `device.ts` (monitor ops, the key writer), `meaning.ts` (the log's words), `unit.ts` (demo unit), `model.ts`, the pages |
@@ -58,6 +58,16 @@ Nothing here has been tried on a unit. The Web MIDI port is written and tested a
 | N4 | A key's down and up as one job | `rules.tap { afterMs, forMs }`: let go sooner than `afterMs` it is one job, held longer it goes down by itself; another key or knob used meanwhile makes it the held one. Without `tap` keys behave as before |
 | N5 | LICENSE | MIT |
 | N6 | Beside them: a touchpad (`Panel` kind `touch`, actions `slide`, `lift`); a *soft* miss (`x(message, match, ms, true)`: the caller pings itself, the session stays up); strips and texts with their own `fill`; `labelSize`; `latchHint` | knobs and touchpad keep a finger's drag for themselves (CSS `touch-action` inside an SVG didn't: Chrome scrolled the page) |
+
+| ID | Part added for a unit that must hear nothing but the job (27 Dec 2026, from the A-Station DSP page) | How |
+|---|---|---|
+| U1 | Only a long job's own messages while a reason holds polls | `new Session(port, ping, ms, now, { ownOnly: true })`: while a reason holds polls nothing runs but `Session.job`'s own work, key ups included (they go when it ends). Without it, as before: only polling and `held` jobs wait |
+| U2 | A job that waits as polling does | `run(fn, { held: true })`: waits while a reason holds polls, otherwise in its turn, before polling |
+| U3 | No send into a reason begun during a ping | a job taken from the queue that may not run when its ping comes back goes back to the front and waits (with or without `ownOnly`) |
+| U4 | Waiting for the line to be quiet | `session.idle()`: resolves once no job runs, for a caller that then talks to the port itself under its own reason |
+| U5 | Keys: no up without a down, and a unit that restarts | an up whose down was refused or never asked for queues nothing (a doubtful session would ping for it); a down still on its way keeps its up. `keys.forget()`: the unit restarted (an update), so held, latched and owed keys are dropped and the downs, taps and ups still queued send nothing |
+| U6 | Starting only once the unit is this tab's | `holdUnit(name, busy, { onHeld })`: told when the Web Lock is this tab's, at once where the browser has no locks |
+| U7 | Ports that can't be changed just now | `<PortPicker locked="why" />`: the choice is shown, not offered, and the reason said. `""` or left out: as before |
 
 | ID | Left, or found on the way |
 |---|---|
