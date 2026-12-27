@@ -32,7 +32,7 @@ export function Steps({ steps, at, busy, missing = "", go, next, extra, open, he
       {steps.map((s, i) => {
         const done = i < here && !s.skipped;
         return (
-          <li key={s.id} class={i === here ? "on" : done ? "done" : i < here ? "" : "later"} data-step={s.id} {...(i === here ? { "aria-current": "step" as const } : {})}>
+          <li key={s.id} class={`${i === here ? "on" : done ? "done" : i < here ? "" : "later"}${i !== here && open?.(s.id) ? " shut" : ""}`} data-step={s.id} {...(i === here ? { "aria-current": "step" as const } : {})}>
             <button class="head" {...(headId ? { id: headId(s.id) } : {})} disabled={open ? !!open(s.id) : i >= here || busy} title={open?.(s.id) || undefined} onClick={() => go(s.id)}><b class="n">{done ? "✓" : i + 1}</b><span>{s.name}</span>{done && <small>{s.note ?? "done"}</small>}</button>
             {i === here && (
               <div class="body" id="step">

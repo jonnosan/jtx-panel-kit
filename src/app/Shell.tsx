@@ -22,7 +22,8 @@ export interface ShellProps {
   actions?: ComponentChildren;
   tabs: readonly TabInfo[];
   tab: string;
-  /** `byHistory`: Back or Forward asked for it. Returns false if the page can't leave the tab now */
+  /** `byHistory`: Back, Forward or the address the page was opened at asked for it. Returns false if the page can't leave the tab now: then the
+   *  address is put right */
   go(tab: string, byHistory?: boolean): boolean | void;
   notices?: ComponentChildren;
   /** the front panel or its strip, above the view; beside it if `beside` */
@@ -55,12 +56,19 @@ export function Shell(p: ShellProps) {
       }
     };
     const at = tabOf(tabs, location.hash);
-    if (!opened.current && at && at !== tab) go(at, true); // a page opened at #log starts there
+    if (!opened.current && at && at !== tab) {
+      if (go(at, true) === false) write(tab); // a page opened at #log starts there, unless it has a reason to be elsewhere
+    }
     else if ((at ?? first) !== tab) write(tab);
     opened.current = true;
     addEventListener("popstate", pop);
     return () => removeEventListener("popstate", pop);
   }, [tab, tabs, go]);
+  // on a phone the row of tabs scrolls: the open one stays in sight
+  useLayoutEffect(() => {
+    const e = document.getElementById(`tab-${tab}`), row = e?.parentElement;
+    if (e && row && (e.offsetLeft < row.scrollLeft || e.offsetLeft + e.offsetWidth > row.scrollLeft + row.clientWidth)) row.scrollLeft = e.offsetLeft - (row.clientWidth - e.offsetWidth) / 2;
+  }, [tab]);
   const keys = (e: KeyboardEvent) => {
     const i = tabs.findIndex((t) => t.id === tab), n = tabs.length;
     const to = ({ ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: n - 1 } as Record<string, number>)[e.key];
@@ -88,7 +96,7 @@ export function Shell(p: ShellProps) {
         <main><div id="view" role="tabpanel" tabIndex={-1} aria-labelledby={`tab-${tab}`}>{p.children}</div></main>
       </div>
       <Footer about={p.about} sources={p.sources} />
-      <p class="small">{p.small}</p>
+      <p class="colophon">{p.small}</p>
     </>
   );
 }
