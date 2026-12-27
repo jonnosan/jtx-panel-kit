@@ -2,7 +2,7 @@
  *  and it is checked by SHA-256 before, at every place that is changed, and after. Nothing comes out that isn't exactly the image it
  *  should be, and what the device's data protects (its own update mode, the way back) can't be changed at all.
  *
- *  The result may be longer than the maker's: what lies between is FF, as in erased flash. `edits` put our bytes in place, also beyond the
+ *  The result may be longer than the maker's: what lies between is FF, as in erased flash, or the recipe's `fill`. `edits` put our bytes in place, also beyond the
  *  maker's end; `append` lays pieces one after another from `padTo` on, ours or copied from elsewhere in the maker's image. */
 import { fromHex, same, sha256 } from "../files/bytes.js";
 
@@ -28,6 +28,8 @@ export interface Recipe {
   result: string;
   /** ours is this long; left out: as long as the maker's */
   length?: number;
+  /** the byte between the maker's end and our pieces; left out: FF */
+  fill?: number;
   edits: readonly Edit[];
   append?: { padTo: number; pieces: readonly Piece[] };
 }
@@ -48,7 +50,7 @@ export async function build(stock: Uint8Array, r: Recipe, rules: Rules): Promise
   if (from.length !== rules.length || (await sha256(from)) !== r.stock) throw new RecipeError();
   const length = r.length ?? rules.length;
   if (length < rules.length || r.append && (r.append.padTo < rules.length || r.append.padTo > length)) throw new RecipeError();
-  const out = new Uint8Array(length).fill(0xff);
+  const out = new Uint8Array(length).fill(r.fill ?? 0xff);
   out.set(from);
   const put = (at: number, bytes: Uint8Array, limit: number) => {
     const end = at + bytes.length;

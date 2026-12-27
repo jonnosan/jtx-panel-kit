@@ -118,3 +118,113 @@ export function usbWire(d: UsbDeviceLike, unit: Pick<UsbUnit, "endpoint" | "pack
     close,
   };
 }
+
+/** The part of WebHID used here. */
+export interface HidDeviceLike {
+  readonly vendorId: number;
+  readonly productId: number;
+  readonly opened: boolean;
+  readonly collections: readonly { outputReports?: readonly { items?: readonly { reportSize?: number; reportCount?: number }[] }[] }[];
+  open(): Promise<void>;
+  close(): Promise<void>;
+  sendReport(id: number, data: Uint8Array<ArrayBuffer>): Promise<void>;
+  addEventListener(type: "inputreport", fn: (e: { data: DataView }) => void): void;
+  removeEventListener(type: "inputreport", fn: (e: { data: DataView }) => void): void;
+}
+export interface HidLike {
+  requestDevice(o: { filters: { vendorId: number; productId: number }[] }): Promise<HidDeviceLike[]>;
+  addEventListener(type: "disconnect", fn: (e: { device: unknown }) => void): void;
+  removeEventListener(type: "disconnect", fn: (e: { device: unknown }) => void): void;
+}
+export interface HidUnit {
+  vendorId: number;
+  productId: number;
+  /** bytes in one report out: which of the unit's channels it is, where it has more than one */
+  report: number;
+  /** a report that takes longer has failed */
+  sendMs: number;
+  words: { other: string; taken: string };
+}
+/** A Wire of single reports (no report numbers). What the unit sends is kept in order until it is asked for; `waiting` says how many there
+ *  are, for units whose answers carry no number: one that nobody asked for means that an answer isn't what it seems. */
+export interface HidWire extends Wire {
+  readonly waiting: number;
+}
+export const hidOf = (nav: unknown = globalThis.navigator): HidLike | null => (nav as { hid?: HidLike } | undefined)?.hid ?? null;
+const reportBytes = (d: HidDeviceLike) => (d.collections[0]?.outputReports?.[0]?.items ?? []).reduce((n, i) => n + (i.reportSize ?? 0) * (i.reportCount ?? 0), 0) / 8;
+
+/** Asks the owner to pick the unit (only on a click). null: nothing was picked. `gone` is called when it is unplugged or switched off. */
+export async function openHid(hid: HidLike, unit: HidUnit, gone?: () => void): Promise<HidWire | null> {
+  let all: HidDeviceLike[];
+  try {
+    all = await hid.requestDevice({ filters: [{ vendorId: unit.vendorId, productId: unit.productId }] });
+  } catch (e) {
+    throw new WireError(`The browser refused USB: ${(e as Error).message}`);
+  }
+  if (!all.length) return null;
+  const d = all.find((x) => x.vendorId === unit.vendorId && x.productId === unit.productId && reportBytes(x) === unit.report);
+  if (!d) throw new WireError(unit.words.other);
+  try {
+    if (!d.opened) await d.open();
+  } catch (e) {
+    throw new WireError(`${unit.words.taken} (${(e as Error).message})`);
+  }
+  return hidWire(d, hid, unit.sendMs, gone);
+}
+export function hidWire(d: HidDeviceLike, hid: Pick<HidLike, "addEventListener" | "removeEventListener">, sendMs: number, away?: () => void): HidWire {
+  const queue: Uint8Array[] = [];
+  let shut = false, gone = false, wake: (() => void) | null = null;
+  const heard = (e: { data: DataView }) => {
+    queue.push(new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength).slice());
+    wake?.();
+  };
+  const left = (e: { device: unknown }) => {
+    if (e.device !== d) return;
+    gone = true;
+    wake?.();
+    away?.();
+  };
+  d.addEventListener("inputreport", heard);
+  hid.addEventListener("disconnect", left);
+  const open = () => {
+    if (gone) throw new WireError("The unit was unplugged or switched off.");
+    if (shut) throw new WireError("The connection is closed.");
+  };
+  const close = async () => {
+    if (shut) return;
+    shut = true;
+    d.removeEventListener("inputreport", heard);
+    hid.removeEventListener("disconnect", left);
+    wake?.();
+    await d.close().catch(() => undefined);
+  };
+  return {
+    get waiting() {
+      return queue.length;
+    },
+    async send(bytes) {
+      open();
+      const went = d.sendReport(0, new Uint8Array(bytes)).then(() => true, (e: Error) => {
+        open(); // gone: said in those words
+        throw new WireError(`The USB connection broke off. (${e.message})`);
+      });
+      if (!(await within(went, sendMs))) {
+        void close(); // the report may still go: nothing may follow it
+        throw new WireError("The unit has stopped taking messages.");
+      }
+    },
+    async receive(ms) {
+      open();
+      if (!queue.length) {
+        await within(new Promise<void>((ok) => (wake = ok)), ms);
+        wake = null;
+        open();
+      }
+      const got = queue.shift();
+      if (got) return got;
+      void close();
+      return null;
+    },
+    close,
+  };
+}

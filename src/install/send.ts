@@ -51,8 +51,13 @@ export interface BlockPlan {
   /** the transfers of block n, in order; the unit answers once, after the last */
   block(image: Uint8Array, n: number): Uint8Array[];
   blockMs(n: number): number;
-  /** null: the unit took it. Else why not, in words */
-  refusal(answer: Uint8Array): string | null;
+  /** the start message already makes the unit erase, so whatever goes wrong from there on has written */
+  startWrites?: boolean;
+  /** After every block was taken: what ends the update (a last message, a look for answers too many). null: it ended well, else why not. The
+   *  outcome then says that all blocks were confirmed */
+  finish?(w: Wire): Promise<string | null>;
+  /** null: the unit took it. Else why not, in words. `to`: the block it answers, or the start */
+  refusal(answer: Uint8Array, to: number | "start"): string | null;
   silent: string;
   /** the first block that makes the unit erase or write; before it nothing has changed */
   firstWritten: number;
@@ -64,22 +69,23 @@ export interface BlockPlan {
 export async function sendBlocks(w: Wire, given: Uint8Array, p: BlockPlan, { progress, signal }: Watch = {}): Promise<Outcome> {
   const image = await checked(given, p.allowed);
   if (!image) return failed(NOT_OURS);
-  let sent = 0, confirmed = 0;
+  let sent = 0, confirmed = 0, begun = false;
   const end = (why: string, stopped = false) => {
     const keepOn = p.keepOnFrom !== undefined && sent > p.keepOnFrom && confirmed < p.blocks;
-    return failed(why, { confirmed, written: sent > p.firstWritten, stopped, ...(keepOn ? { keepOn } : {}) });
+    return failed(why, { confirmed, written: sent > p.firstWritten || (begun && !!p.startWrites), stopped, ...(keepOn ? { keepOn } : {}) });
   };
-  const answer = async (ms: number) => {
+  const answer = async (ms: number, to: number | "start") => {
     const a = await w.receive(ms);
-    return a ? p.refusal(a) : p.silent;
+    return a ? p.refusal(a, to) : p.silent;
   };
   const rest = () => (p.pauseMs ? sleep(p.pauseMs) : null);
   try {
     const not = await p.ready(w);
     if (not) return end(not);
     if (signal?.aborted) return end("Stopped before anything was sent.", true);
+    begun = true;
     await w.send(p.start);
-    const no = await answer(p.startMs);
+    const no = await answer(p.startMs, "start");
     if (no) return end(no);
     await rest();
     for (let n = 0; n < p.blocks; n++) {
@@ -87,13 +93,14 @@ export async function sendBlocks(w: Wire, given: Uint8Array, p: BlockPlan, { pro
       const parts = p.block(image, n);
       sent = n + 1;
       for (const m of parts) await w.send(m);
-      const why = await answer(p.blockMs(n));
+      const why = await answer(p.blockMs(n), n);
       if (why) return end(why);
       confirmed++; // not inside the call: with nobody watching it wouldn't be counted
       progress?.(confirmed, p.blocks);
       await rest();
     }
-    return { is: "done" };
+    const ended = await p.finish?.(w);
+    return ended ? end(ended) : { is: "done" };
   } catch (e) {
     if (e instanceof WireError) return end(e.message);
     throw e;
