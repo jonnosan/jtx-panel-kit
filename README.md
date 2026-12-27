@@ -139,7 +139,6 @@ tried on a real unit, and when, is in each page's own table of claims.
 | L1 | The SR-18 panel at 390 px wide: the whole panel scales down, so the number keys are about 9 px high. The librarian draws the groups apart and taller there; the kit's `Panel` can't yet |
 | L2 | A late *ping* reply can be taken for the next ping's (the monitor's replies carry no sequence number); after it a request's own match still refuses it |
 | L3 | `sendTimed` waits between messages by the kit's timers; it doesn't hand the browser messages ahead of time, as the SR-18 librarian does. For HID: `openHid` (`install/wire`) and `sendBlocks` |
-| L5 | `tests/kit.test.ts` "a wheel kept turning can't hold a key back" counts messages against a clock and fails now and then (6 of 20 runs on `c227f35`, before the N parts); run it again |
 | L4 | The HD44780 character font of Wokwi Elements (MIT) is the one to take if a device's screen is that kind (plan PA5) |
 
 | ID | Known traps |
