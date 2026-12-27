@@ -195,4 +195,22 @@ describe("the unit a page works with", () => {
     link.say("");
     expect(link.message).toBe("");
   });
+  it("while the browser waits for its owner to allow MIDI, the page says so; not when it is allowed already", async () => {
+    const { midi } = box();
+    let allow: (m: FakeMidi) => void = () => undefined, refuse = () => {};
+    const { link } = tab(`t${n++}`, midi, {}, () => new Promise((ok, no) => { allow = ok; refuse = () => no(new Error("no")); }));
+    let c = link.connect();
+    expect(link.message).toBe("");
+    await wait(800);
+    expect(link.message).toContain("asking whether this page may use MIDI");
+    allow(midi);
+    expect([await c, link.message]).toEqual([true, ""]);
+    link.stop();
+    c = link.connect(), await wait(800), refuse();
+    expect([await c, link.message.startsWith("The browser did not allow MIDI")]).toEqual([false, true]);
+    const quick = tab(`t${n++}`, midi);
+    await quick.link.connect(), await wait(800);
+    expect(quick.link.message).toBe("");
+    quick.link.stop();
+  });
 });

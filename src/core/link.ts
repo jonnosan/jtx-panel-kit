@@ -38,6 +38,8 @@ export interface LinkOptions {
   saySeconds?: number;
   /** the page's own words in place of these */
   words?: {
+    /** the browser is waiting for its owner to allow MIDI */
+    asking?: string;
     /** the browser didn't allow MIDI */
     denied?: string;
     /** the unit can't be let go of: a job runs */
@@ -50,6 +52,7 @@ export const noMidi = (): string | null => {
   const s = midiSupport();
   return s.ok ? null : NO_MIDI[s.reason];
 };
+const ASK_MS = 700;
 export const TAKEN = "Another tab of this page has taken the unit over.";
 
 export class Link {
@@ -134,9 +137,14 @@ export class Link {
     const no = noMidi(), turn = ++this.turn;
     if (no) return this.say(no), false;
     let access: MidiAccessLike;
+    // allowed before, it answers at once; else its question may be easy to miss, and the page would seem to do nothing
+    const asking = this.o.words?.asking ?? "The browser is asking whether this page may use MIDI: look near the address, and allow it.";
+    const quiet = later(() => turn === this.turn && this.say(asking, true), ASK_MS), answered = () => (quiet(), this.message === asking && this.say(""));
     try {
       access = await this.midi();
+      answered();
     } catch {
+      answered();
       return this.say(this.o.words?.denied ?? "The browser did not allow MIDI. Allow it for this page (the icon by the address) and try again."), false;
     }
     if (turn !== this.turn || this.refuse()) return false; // the demo was started meanwhile, or it was clicked again; or a job began
