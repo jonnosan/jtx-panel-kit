@@ -66,10 +66,13 @@ export function panel(here, { policy = POLICY, notices = "./THIRD-PARTY.md", dem
       {
         name: "panel-licences",
         apply: "build",
-        generateBundle() {
+        generateBundle(_, bundle) {
           if (!existsSync(file(notices))) throw new Error(`${notices}: the licences of what is in the page must go with it`);
           const kit = readFileSync(new URL("../../LICENSE", import.meta.url), "utf8").replace(/^(?=.)/gm, "    ");
-          this.emitFile({ type: "asset", fileName: "THIRD-PARTY.txt", source: `${read(notices).trimEnd()}\n\n## jtx-panel-kit's licence, and this page's\n\n${kit}` });
+          // what the kit itself has from others goes along where a page uses it (chips/): nobody has to think of it
+          const ids = Object.values(bundle).flatMap((c) => (c.type === "chunk" ? c.moduleIds : [])), chips = new Set(ids.flatMap((id) => /\/src\/chips\/([\w-]+)\//.exec(id.replaceAll("\\", "/"))?.[1] ?? []));
+          const others = [...chips].map((c) => new URL(`../chips/${c}/THIRD-PARTY.md`, import.meta.url)).filter((f) => existsSync(f)).map((f) => `\n\n${readFileSync(f, "utf8").trimEnd()}`).join("");
+          this.emitFile({ type: "asset", fileName: "THIRD-PARTY.txt", source: `${read(notices).trimEnd()}${others}\n\n## jtx-panel-kit's licence, and this page's\n\n${kit}` });
         },
       },
     ],

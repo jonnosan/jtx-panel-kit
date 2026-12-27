@@ -48,7 +48,7 @@ To work on the kit and a panel at once: `node tools/fleet.mjs --link DIR` puts t
     npm run dev            # the example, at http://localhost:5173
     npm run typecheck && npm test
     npm run walk           # builds the example and walks it; -- --shots FOLDER for pictures, -- --only C22 to see one row at the end
-    npm run parts          # what only a browser can test and the example doesn't have: other kinds of control, a question, dragging, and the
+    npm run parts          # what only a browser can test and the example doesn't have: other kinds of control, a question, dragging, the Sound code tab, and the
                            # installer's other roads (tests/routes.ts): SysEx over the page's own connection, a unit that rewrites its update mode
 
 ## The panels on it
@@ -72,6 +72,8 @@ walked in Chrome there, and nothing is published while a row fails, so none of t
 | K7 | `src/app/`, `src/style/` | the page: `panel` (`startPanel`: a whole page from a device's own files), `Firmware` and `Help` (its tabs), `words` (what texts a device gives), `Shell` (header, tabs with Back, notices, footer), `Start`, `Steps`, `Sending`, `Trouble` (ports, causes, take over), `Strip` (the small panel), `Untested`, `Question` (draws `core/asking`), `FilePick` (a button that takes a file), `useLive`, and the look all panels share (`base.css`: set `--accent` and `--onaccent`; `panel.css` for the drawing). `core/claims` holds what was tried on a unit |
 | K8 | `src/core/link.ts`, `src/core/unit.ts` | the unit a page works with: connecting, following the ports, one tab at a time with taking over, letting go, also of the unit that is left when the owner chooses another port. `unit` is the model on top of it that a device's own extends. `view/act` turns hands on the drawn panel into keys |
 | K9 | `src/build/`, `src/testing/` | `vite.mjs` (the whole build config of a panel: `panel(import.meta.url)`, with `files` for files of the repo at fixed addresses), `single.mjs` (a page as one file), `recipe.mjs` (a recipe from the maker's file and ours); `checklist` (the walk); fakes for tests and demo units: MIDI ports, a chip in update mode, a card |
+| K10 | `src/soundcode/`, `app/SoundCode` | programs of ours for a device's sound chip: `loader`, `program` (the file), `code` and the tab. See "Programs for a sound chip" |
+| K11 | `src/chips/` | one folder for each chip: `tms57002` has `asm`, `check`, `coef`, and `chip`, which puts them together for `soundcode/program`. Only a page that imports it has it |
 
 A panel names a fixed commit (`git+https://github.com/jonnosan/jtx-panel-kit.git#COMMIT`), imports `jtx-panel-kit/core/session` and so on, and
 has `defineConfig(panel(import.meta.url))` as its Vite config. The tests use fakes only: no test opens a real port or USB device. What was
@@ -91,6 +93,23 @@ tried on a real unit, and when, is in each page's own table of claims.
     await session.run(job, { key: "cutoff", control: true });   // a knob: replaces a waiting value, goes to the back
     await session.job("backing up", async (x) => ...);          // a long job: controls refused, polling waits. { goesOn: true }: see S3
     <Panel data={panel} held={...} text={...} act={...} ... />  // no MIDI in the drawing: values in, actions out
+
+## Programs for a sound chip
+
+Where our firmware can put a program of ours into the unit's sound chip (28 Dec 2026, from the VP303, Drum Station and A-Station pages):
+
+| ID | Part | What it does | What the device gives |
+|---|---|---|---|
+| D1 | `soundcode/loader` | runs the steps of a load in their order, the switch-over last; puts back what was displaced on any fault, and when the owner presses Stop; `runs` says what plays now, or that it isn't known; refuses while another job has the unit; after a break in the connection it pings before it puts anything back. Storing a program in the unit is the same kind of job | the steps: messages, checks, what counts as right, `c.undo` for what must be put back, `LoadFault` where the unit said what runs |
+| D2 | `soundcode/program` | one JSON file: name, words or source text, tables beside it, starting values, controls in real units, for which device and chip; `compile` finds what is wrong and says it in words. A format that a device had before stays as it is (`own`), with fields of its own (`more`) | the chip: how a place is written, what a value becomes, the checks |
+| D3 | `soundcode/code`, `app/SoundCode` | the tab: what runs, loading, stopping, the running program's controls, back to the stock sound, saving, a file of the owner's own with its findings, storing. The device's own parts go inside a program's card (`within`) or at the end (`children`). `Findings` alone for a page with an editor | a `CodeDevice` |
+| D4 | `chips/tms57002` | assembler, disassembler, checks, coefficients. `tms57002(board)`: how the chip is built into the device (sample rate, setup words, the slot its processor reads through) | the board |
+
+    const loader = new Loader({ job: (why, fn) => session.job(why, fn), ping: (x) => x(ping.message, ping.match), tell });   // one for each session
+    const code = new SoundCode({ programs: [...], loader: () => loader, load: (p, values) => steps(p, values), back: () => [...], ... }, tell);   // one for the page
+    <SoundCodeView code={code} mark={(p) => <Untested of={CLAIMS[p.id]} />} />      // and import "jtx-panel-kit/style/soundcode.css"
+
+A full example on a pretend chip: `tests/pretendchip.ts` (the steps) and `tests/parts/soundcode.tsx` (the tab).
 
 ## What was missing, and where it is now
 
@@ -167,3 +186,9 @@ tried on a real unit, and when, is in each page's own table of claims.
 | T12 | A page tested against a kit that is a link in `node_modules`: `tsc --preserveSymlinks`, or its types come twice. The template's `tsconfig.json` has it already |
 | T13 | The walk (`src/testing/checklist.py`) finds its way by the ids of the kit's own views (`card-demo`, `status`, `tab-ID`, `strip`, `next`, `send`, `fw-failed`, `fw-again`, `trouble`, `take-over`, `log-copy`). A view of the page's own keeps them |
 | T14 | npm must not find a sum (`integrity`) of another commit beside the kit in `package-lock.json`. `fleet --pin` takes it out: the commit itself says what it is |
+| T15 | In a step, promise to put something back (`c.undo`) BEFORE the first message that makes it necessary: a lost answer doesn't mean a lost request. Promises are kept in the order they were made: first what would be lost for good (the unit's memory), then the chip's own sound. A promise that later steps no longer need is taken back by calling what `undo` returned, or a fault in a last, harmless step takes the program out again |
+| T16 | The loader can't know that a unit was switched off or that the port went: call `forget()`, and `know(...)` where the unit itself says what it plays. Make a new one with each session. A job that may go on after the port came back needs `session.job(why, fn, { goesOn: true })` in the loader's `job` (S3) |
+| T17 | `CodeDevice.set` is called for every step of a hand on a slider. Send only the newest value: `session.run(fn, { key, control: true })`, or a `Pacer` |
+| T18 | A program file comes from a stranger. Its texts are only ever text (JSX does that; `innerHTML` never), and `load` must use the `id` that it is given: the page names the owner's files itself |
+| T19 | A chip's assembler belongs in the page only when a file needs it: `await import("jtx-panel-kit/chips/tms57002/chip")` inside `files.read`. The page's own `soundcode/program` doesn't bring it in |
+| T20 | `chips/*/THIRD-PARTY.md` (the TMS57002's instruction table is MAME's, BSD-3-Clause) goes into the built page's `THIRD-PARTY.txt` by itself, wherever the kit's `panel()` builds it. A chip used only in a Web Worker isn't seen: add its notice to the page's own file |
