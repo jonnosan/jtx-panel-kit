@@ -119,32 +119,35 @@ interface WinLike {
   addEventListener(t: "beforeunload", fn: (e: { preventDefault(): void; returnValue?: unknown }) => void): void;
   removeEventListener(t: "beforeunload", fn: (e: { preventDefault(): void; returnValue?: unknown }) => void): void;
 }
-const ask = (e: { preventDefault(): void; returnValue?: unknown }) => {
-  e.preventDefault();
-  e.returnValue = "";
-};
-/** While `on`, closing or reloading the tab asks first. */
-export function warnOnLeave(on: boolean, win: WinLike | null = typeof window === "undefined" ? null : window) {
-  if (on) win?.addEventListener("beforeunload", ask);
-  else win?.removeEventListener("beforeunload", ask);
+/** Closing or reloading the tab asks first, until the returned function is called. Each call has its own warning, so one job's
+ *  end can't take away another's. */
+export function warnOnLeave(win: WinLike | null = typeof window === "undefined" ? null : window): () => void {
+  const ask = (e: { preventDefault(): void; returnValue?: unknown }) => {
+    e.preventDefault();
+    e.returnValue = "";
+  };
+  win?.addEventListener("beforeunload", ask);
+  return () => win?.removeEventListener("beforeunload", ask);
 }
 
 /** While the session runs a long job: screen awake, and a question before the tab closes. Returns a function that stops it. */
 export function guardJobs(session: Session, o: { awake?: KeepAwake; win?: WinLike | null } = {}): () => void {
   const awake = o.awake ?? new KeepAwake();
   let on = false;
+  let unwarn: (() => void) | null = null;
   const look = () => {
     const now = !!session.busy.holds("job");
     if (now === on) return;
     on = now;
-    warnOnLeave(on, o.win);
+    unwarn?.();
+    unwarn = on ? warnOnLeave(o.win) : null;
     if (on) void awake.start();
     else awake.stop();
   };
   const off = session.busy.subscribe(look);
   return () => {
     off();
-    if (on) (warnOnLeave(false, o.win), awake.stop());
+    if (on) (unwarn?.(), awake.stop());
     on = false;
   };
 }

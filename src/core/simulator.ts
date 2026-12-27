@@ -1,7 +1,7 @@
 /** A simulated unit as a Port. It works in loops, as the real ones do: one command is taken per loop and the reply comes after
  *  the loop. A unit that holds one command at a time (`queue` 1, the default) drops one that arrives while another waits, with
  *  no error; a unit with an input buffer holds up to `queue` and drops past that. `faults` makes it misbehave on purpose. */
-import type { Port } from "./port.js";
+import { type Port, tellAll } from "./port.js";
 import type { Monitor, Reply, Request } from "./monitor.js";
 import { every } from "./timer.js";
 
@@ -36,7 +36,7 @@ export abstract class Simulator implements Port {
       const m = this.waiting.shift();
       if (!m) continue;
       const reply = this.answer(m);
-      if (reply && !this.faults.silent) for (const e of [...this.ears]) e(reply);
+      if (reply && !this.faults.silent) tellAll(this.ears, reply);
     }
   }
   start() {

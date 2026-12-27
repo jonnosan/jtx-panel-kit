@@ -252,7 +252,7 @@ describe("PortPicker: locked", () => {
     else if (v && typeof v === "object" && "props" in v) (out.push(v as V), all((v as V).props.children, out));
     return out;
   };
-  const ports = { ports: () => [{ id: "a", name: "Port A" }], chosen: { input: null, output: null }, link: "none", problem: "", watch: () => () => undefined, choose: async () => undefined } as unknown as MidiPorts;
+  const ports = { ports: () => [{ id: "a", name: "Port A" }], chosen: { input: null, output: null }, link: "none", problem: "", watch: () => () => undefined, watchList: () => () => undefined, waitingFor: () => null, choose: async () => undefined } as unknown as MidiPorts;
   it("shows the choice without offering it, and says why", () => {
     const v = all(PortPicker({ ports, locked: "a job is sending" }));
     const selects = v.filter((n) => n.type === "select");

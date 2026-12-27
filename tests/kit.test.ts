@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Busy } from "../src/core/busy.js";
-import { KeepAwake, guardJobs, holdUnit } from "../src/core/guards.js";
+import { KeepAwake, guardJobs, holdUnit, warnOnLeave } from "../src/core/guards.js";
 import { Keys, keyRules, type KeySender } from "../src/core/keys.js";
 import { checkFree, freeList, NotFree } from "../src/core/memory.js";
 import { MidiPorts, samePort, type MidiAccessLike, type MidiInputLike, type MidiOutputLike } from "../src/core/midi.js";
 import { reportUrl } from "../src/core/report.js";
 import { Monitor, from7 } from "../src/core/monitor.js";
-import { Inbox, MidiReassembler, type Port } from "../src/core/port.js";
+import { Inbox, MidiReassembler, type Port, tellAll } from "../src/core/port.js";
 import { NoAnswer, Refused, Session, type Exchange } from "../src/core/session.js";
 import { later, resetTimers, sleep, timersInWorker, yieldNow, type TimerWorker } from "../src/core/timer.js";
 import { Log } from "../src/core/log.js";
@@ -155,6 +155,18 @@ describe("report a bug", () => {
   });
 });
 
+describe("leaving the page", () => {
+  it("two jobs warn apart: the end of one leaves the other's warning", () => {
+    const fns = new Set<unknown>();
+    const win = { addEventListener: (_t: string, f: unknown) => void fns.add(f), removeEventListener: (_t: string, f: unknown) => void fns.delete(f) };
+    const one = warnOnLeave(win), two = warnOnLeave(win);
+    one();
+    expect(fns.size).toBe(1);
+    two();
+    expect(fns.size).toBe(0);
+  });
+});
+
 describe("G1 choosing ports", () => {
   it("remembers the owner's choice by itself, by name; a side unchosen is forgotten; null remembers nothing", async () => {
     const midi = new FakeMidi(), kept: Record<string, string> = {};
@@ -210,6 +222,64 @@ describe("G1 choosing ports", () => {
     await tick();
     expect(q.link).toBe("none");
     expect(samePort([{ id: "1", name: "A" }], { id: "9", name: "B" })).toBeNull();
+  });
+  it("a second interface of the same name is never taken for the unplugged one; the real one coming back is", async () => {
+    const midi = new FakeMidi();
+    midi.plug("a1", "Interface");
+    midi.plug("b1", "Interface");
+    const p = new MidiPorts(midi, null);
+    await p.choose("input", "a1");
+    await p.choose("output", "a1");
+    midi.unplug("a1");
+    await tick();
+    expect(p.link).toBe("unplugged");
+    p.port.send(Uint8Array.of(0xf0, 0xf7));
+    expect(midi.outs.get("b1")?.got.length).toBe(0);
+    midi.plug("a2", "Interface");
+    await tick();
+    expect([p.link, p.chosen.output?.id]).toEqual(["open", "a2"]);
+  });
+  it("a remembered port that turns up later is taken then; with two of the name, or once the owner chose, none is", async () => {
+    const kept = { input: "Unit", output: "Unit" };
+    const midi = new FakeMidi(), p = new MidiPorts(midi, kept);
+    let lists = 0;
+    p.watchList(() => lists++);
+    await tick();
+    expect([p.link, p.waitingFor("input")]).toEqual(["none", "Unit"]);
+    midi.plug("o", "Other");
+    await tick();
+    expect([p.link, lists]).toEqual(["none", 1]);
+    midi.plug("u", "Unit");
+    await tick();
+    expect([p.link, p.chosen.input?.id, p.waitingFor("input")]).toEqual(["open", "u", null]);
+
+    const two = new FakeMidi();
+    two.plug("1", "Unit");
+    two.plug("2", "Unit");
+    const q = new MidiPorts(two, kept);
+    two.unplug("1");
+    await tick();
+    expect(q.link).toBe("none");
+
+    const late = new FakeMidi();
+    late.plug("o", "Other");
+    const r = new MidiPorts(late, kept);
+    await r.choose("input", "o");
+    await r.choose("output", "o");
+    late.plug("u", "Unit");
+    await tick();
+    expect(r.chosen.output?.id).toBe("o");
+  });
+  it("one listener that throws doesn't keep the message from the others", async () => {
+    const heard: string[] = [], thrown: unknown[] = [];
+    const real = globalThis.queueMicrotask;
+    globalThis.queueMicrotask = (f) => { try { f(); } catch (e) { thrown.push(e); } };
+    try {
+      tellAll([() => { throw new Error("bad"); }, (m: string) => void heard.push(m)], "x");
+    } finally {
+      globalThis.queueMicrotask = real;
+    }
+    expect([heard, thrown.length]).toEqual([["x"], 1]);
   });
   it("in and out apart; sends with the time given; the reassembler in front of the input", async () => {
     const midi = new FakeMidi();

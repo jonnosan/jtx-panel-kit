@@ -7,7 +7,10 @@ const WORDS = { none: "Choose the unit's input and output.", open: "Open.", unpl
 
 export function PortPicker({ ports, onChoose, locked = "" }: { ports: MidiPorts; onChoose?: (side: Side, name: string | null) => void; locked?: string }) {
   const [, again] = useReducer((n: number) => n + 1, 0);
-  useEffect(() => ports.watch(() => again(0)), [ports]);
+  useEffect(() => {
+    const a = ports.watch(() => again(0)), b = ports.watchList(() => again(0));
+    return () => (a(), b());
+  }, [ports]);
   const one = (side: Side, label: string) => {
     const list = ports.ports(side);
     const now = ports.chosen[side];
@@ -18,7 +21,7 @@ export function PortPicker({ ports, onChoose, locked = "" }: { ports: MidiPorts;
           const id = e.currentTarget.value || null;
           void ports.choose(side, id).then(() => (onChoose?.(side, ports.chosen[side]?.name ?? null), again(0)));
         }}>
-          <option value="">(choose)</option>
+          <option value="">{ports.waitingFor(side) ? `(waiting for ${ports.waitingFor(side)})` : "(choose)"}</option>
           {now && !list.some((p) => p.id === now.id) && <option value={now.id}>{now.name} (unplugged)</option>}
           {list.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>

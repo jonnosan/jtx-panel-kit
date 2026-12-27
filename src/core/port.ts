@@ -11,6 +11,19 @@ export interface Port {
   close(): void;
 }
 
+/** Call every listener, also when one of them throws: its error is reported as uncaught, the others still hear. */
+export function tellAll<A extends unknown[]>(ears: Iterable<(...a: A) => void>, ...a: A) {
+  for (const e of [...ears]) {
+    try {
+      e(...a);
+    } catch (error) {
+      queueMicrotask(() => {
+        throw error;
+      });
+    }
+  }
+}
+
 export type Direction = "out" | "in";
 
 /** A Port that lets a log see everything that passes, in both directions. */

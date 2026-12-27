@@ -2,16 +2,18 @@
  *
  *  - Input and output are chosen apart: many interfaces name their two sides differently.
  *  - Nothing is chosen for the owner: no first port by default. A port chosen before is found again by its name (ids change
- *    between sessions), and only when exactly one port has that name.
+ *    between sessions), and only when exactly one port has that name; also when it turns up after connecting, as a unit does
+ *    that is switched on later.
  *  - The page never changes port by itself. When the chosen port goes, the link says "unplugged" and sends nothing; when the
- *    same port comes back (the same id, or the one port with its name) it is taken again and the link says "back", so the
- *    session checks with a ping before anything else (`Session.recheck`). Another port appearing changes nothing.
+ *    same port comes back (the same id, or the one port with its name that wasn't there while the chosen one was) it is taken
+ *    again and the link says "back", so the session checks with a ping before anything else (`Session.recheck`). Another port
+ *    appearing changes nothing, nor does a second interface of the same name that was there all along.
  *  - A port that won't open is "failed": on Windows most interfaces serve one program at a time, so another may have it.
  *  - Incoming bytes go through the reassembler (port.ts): real-time bytes out, a SysEx in pieces joined.
  *  - `send(message, at)` passes the time on to the browser, which sends it then.
  *
  *  The types below are the part of Web MIDI this file uses, so tests can drive it without a browser. */
-import { MidiReassembler, type Port } from "./port.js";
+import { MidiReassembler, type Port, tellAll } from "./port.js";
 
 export interface MidiPortLike {
   readonly id: string;
@@ -62,12 +64,13 @@ function list<P extends MidiPortLike>(m: PortMap<P>): Choice[] {
   m.forEach((p) => p.state !== "disconnected" && out.push({ id: p.id, name: p.name ?? p.id }));
   return out;
 }
-/** The port to stay on: the chosen id if it is there, else the one port with exactly the chosen name, else none. Never another. */
-export function samePort(ports: Choice[], chosen: Choice | null): Choice | null {
+/** The port to stay on: the chosen id if it is there, else the one port with exactly the chosen name, else none. Never another:
+ *  `before` holds the ids that were listed beside the chosen one, so a port among them is another device. */
+export function samePort(ports: Choice[], chosen: Choice | null, before: ReadonlySet<string> = new Set()): Choice | null {
   if (!chosen) return null;
   const byId = ports.find((p) => p.id === chosen.id);
   if (byId) return byId;
-  const named = ports.filter((p) => p.name === chosen.name);
+  const named = ports.filter((p) => p.name === chosen.name && !before.has(p.id));
   return named.length === 1 ? (named[0] as Choice) : null;
 }
 
@@ -111,9 +114,18 @@ export class MidiPorts {
   private output: MidiOutputLike | null = null;
   private ears = new Set<(m: Uint8Array) => void>();
   private watchers = new Set<(link: Link, back: boolean) => void>();
-  private readonly re = new MidiReassembler((m) => this.ears.forEach((e) => e(m)));
+  private listWatchers = new Set<() => void>();
+  /** a remembered name whose port isn't there yet */
+  private wanted: Record<Side, string | null> = { input: null, output: null };
+  /** the ids listed while the chosen port was there */
+  private beside: Record<Side, ReadonlySet<string>> = { input: new Set(), output: new Set() };
+  private readonly re = new MidiReassembler((m) => tellAll(this.ears, m));
   private readonly onMessage = (e: { data: Uint8Array | null }) => e.data && this.re.push(e.data);
-  private readonly onState = () => void this.follow();
+  private readonly onState = () => {
+    this.adopt();
+    void this.follow();
+    tellAll(this.listWatchers);
+  };
 
   /** The owner's choice is remembered in this browser without the app doing anything: names only (Q11), used next time where
    *  exactly one port has the name.
@@ -125,8 +137,9 @@ export class MidiPorts {
     access.addEventListener("statechange", this.onState);
     for (const side of ["input", "output"] as const) {
       const name = remembered[side];
-      if (name) this.chosen[side] = samePort(this.ports(side), { id: "", name });
+      if (name) this.wanted[side] = name;
     }
+    this.adopt();
     const self = this;
     this.port = {
       get name() {
@@ -146,9 +159,27 @@ export class MidiPorts {
   ports(side: Side): Choice[] {
     return side === "input" ? list(this.access.inputs) : list(this.access.outputs);
   }
+  /** The remembered name still waited for, or null. */
+  waitingFor(side: Side): string | null {
+    return this.wanted[side];
+  }
+  /** Take a remembered port once it is there. Two of that name: the page can't know which, so the owner chooses, also if one of
+   *  them goes later. */
+  private adopt() {
+    for (const side of ["input", "output"] as const) {
+      const name = this.wanted[side];
+      if (!name) continue;
+      const named = this.ports(side).filter((p) => p.name === name);
+      if (!named.length) continue;
+      this.wanted[side] = null;
+      if (named.length === 1) this.chosen[side] = named[0] as Choice;
+    }
+  }
   /** The owner's own choice; nothing else ever changes it. null: none. */
   choose(side: Side, id: string | null): Promise<void> {
     this.chosen[side] = id === null ? null : (this.ports(side).find((p) => p.id === id) ?? null);
+    this.wanted[side] = null;
+    this.beside[side] = new Set();
     this.problem = "";
     keepPorts(this.key, side, this.chosen[side]?.name ?? null);
     return this.follow(true);
@@ -160,11 +191,22 @@ export class MidiPorts {
     return () => void this.watchers.delete(fn);
   }
 
+  /** Told whenever a port of any kind comes or goes: for a list on the page. */
+  watchList(fn: () => void) {
+    this.listWatchers.add(fn);
+    return () => void this.listWatchers.delete(fn);
+  }
+
+  private find(side: Side): Choice | null {
+    const ports = this.ports(side), chosen = this.chosen[side];
+    if (chosen && ports.some((p) => p.id === chosen.id)) this.beside[side] = new Set(ports.map((p) => p.id));
+    return samePort(ports, chosen, this.beside[side]);
+  }
   /** Take the chosen ports where they are now. */
   private async follow(chose = false) {
     const was = this.link;
-    const i = samePort(this.ports("input"), this.chosen.input);
-    const o = samePort(this.ports("output"), this.chosen.output);
+    const i = this.find("input");
+    const o = this.find("output");
     if (!this.chosen.input || !this.chosen.output) return this.attach(null, null, "none", chose);
     if (!i || !o) return this.attach(null, null, "unplugged", chose);
     const input = this.access.inputs.get(i.id) ?? null, output = this.access.outputs.get(o.id) ?? null;
@@ -189,7 +231,7 @@ export class MidiPorts {
     this.output = output;
     const changed = link !== this.link || (back && link === "open");
     this.link = link;
-    if (changed) for (const w of [...this.watchers]) w(link, back && link === "open");
+    if (changed) tellAll(this.watchers, link, back && link === "open");
   }
   /** What the reassembler dropped and took out, for the log's notes. */
   get counts() {
@@ -199,5 +241,6 @@ export class MidiPorts {
     this.access.removeEventListener("statechange", this.onState);
     this.attach(null, null, "none", false);
     this.watchers.clear();
+    this.listWatchers.clear();
   }
 }
