@@ -30,7 +30,8 @@
     "./view/types": "./src/view/types.ts",
     "./view/*": "./src/view/*.tsx",
     "./app/*": "./src/app/*.tsx",
-    "./style/*": "./src/style/*"
+    "./style/*": "./src/style/*",
+    "./testing/*": "./src/testing/*.ts"
   },
   "files": [
     "src",

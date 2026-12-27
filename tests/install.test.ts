@@ -148,8 +148,37 @@ describe("recipe", () => {
       const r = await recipe(8, now);
       await expect(build(image, { ...r, edits: [{ ...r.edits[0]!, at }] }, rules)).rejects.toThrow("nothing was made");
     }
-    await expect(build(image, { ...good, edits: [{ ...good.edits[0]!, was: { at: 9, length: 2, sha256: good.edits[0]!.was.sha256 } }] }, rules)).rejects.toThrow("nothing was made");
+    await expect(build(image, { ...good, edits: [{ ...good.edits[0]!, was: { at: 9, length: 2, sha256: good.edits[0]!.was!.sha256 } }] }, rules)).rejects.toThrow("nothing was made");
     await expect(build(image, { ...good, result: good.stock }, rules)).rejects.toThrow("nothing was made");
+  });
+});
+
+describe("a recipe that makes the image longer", () => {
+  const rules = { length: image.length, keep: [[0, 8]] as const };
+  const was = async (at: number, length: number) => ({ at, length, sha256: await sha256(image.slice(at, at + length)) });
+  const longer = async (): Promise<Recipe> => {
+    const out = new Uint8Array(40).fill(0xff);
+    out.set(image);
+    out.set([1, 2], 10);
+    out.set([3], 26);
+    out.set([4, 5], 30);
+    out.set(image.slice(12, 16), 32);
+    out.set([6, 7, 8, 9], 36);
+    return { version: "x", stock: await sha256(image), result: await sha256(out), length: 40, edits: [{ at: 10, now: "0102" }, { at: 26, now: "03" }], append: { padTo: 30, pieces: ["0405", { from: 12, length: 4, was: await was(12, 4) }, "06070809"] } };
+  };
+  it("fills with FF, edits beyond the maker's end, and copies pieces of the maker's own", async () => {
+    const out = await build(image, await longer(), rules);
+    expect([out.length, toHex(out.slice(24))]).toEqual([40, "ffff03ffffff0405" + toHex(image.slice(12, 16)) + "06070809"]);
+  });
+  it("refuses what doesn't fit, lies outside what was checked, or leaves a gap at the end", async () => {
+    const r = await longer(), no = (x: Partial<Recipe>) => expect(build(image, { ...r, ...x }, rules)).rejects.toThrow("nothing was made");
+    await no({ length: 39 });
+    await no({ length: 20 });
+    await no({ append: { ...r.append!, padTo: 29 } });
+    await no({ append: { ...r.append!, padTo: 20 } });
+    await no({ append: { padTo: 30, pieces: ["0405", { from: 13, length: 4, was: await was(12, 4) }, "06070809"] } });
+    await no({ append: { padTo: 30, pieces: ["0405", { from: 12, length: 4, was: { ...(await was(12, 4)), sha256: "00" } }, "06070809"] } });
+    await no({ edits: [...r.edits, { at: 4, now: "09" }] });
   });
 });
 
