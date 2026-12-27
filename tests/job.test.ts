@@ -212,6 +212,11 @@ describe("one firmware on its way", () => {
     await second();
     expect(b.elsewhere).toBe(true);
     expect(locks.asked - before).toBeLessThanOrEqual(3);
+    for (let i = 0; i < 20; i++) b.use(true); // looks each time
+    await settle();
+    const now = locks.asked;
+    await second();
+    expect(locks.asked - now).toBeLessThanOrEqual(2);
     s.end(bad(5));
     await s.run;
   });

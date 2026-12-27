@@ -53,6 +53,7 @@ export class SendJob {
   /** whether other tabs have been looked for since the page was loaded */
   private looked = false;
   private looks = 0;
+  private again: (() => void) | null = null;
   /** the real unit's mark, for a browser that keeps nothing */
   private memory: Mark | null = null;
   private stored = true;
@@ -126,7 +127,8 @@ export class SendJob {
     if (this.running || this.letGo) there = false; // it is this tab's own
     this.elsewhere = there;
     this.looked = true;
-    if (there) later(() => void this.look(), LOOK_MS);
+    this.again?.(); // one wait at a time, however often others make it look
+    this.again = there ? later(() => void this.look(), LOOK_MS) : null;
     const last = this.real && !there && this.mark === "last";
     if (last && !this.running && !this.held) {
       // the page that sent is gone, whatever this one showed until now: its owner still has to be told to leave the power on

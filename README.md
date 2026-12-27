@@ -7,6 +7,9 @@ Shared parts for browser panels of MIDI devices, and two users of them: a mock-u
 |---|---|---|
 | K1 | `src/core/` | no device and no UI library: `port` (one message in or out, reassembler, `Inbox` with recv and drain, log tap), `midi` (Web MIDI and the choice of ports), `timer` (worker timers, `yieldNow`), `monitor` (ping, peek, poke, call), `memory` (memory proven free), `session` (one request at a time, busy, refused codes, ping after a missed answer, `ownOnly`, `idle`), `busy`, `keys` (held keys, latch, taps, data wheel and endless knobs, `forget`), `pixels` (a pixel screen's picture), `guards` (Web Lock, wake lock, beforeunload), `poller`, `simulator`, `log`, `report` (a GitHub issue, filled in) |
 | K2 | `src/view/` | `Panel.tsx` draws a panel from a data file: knobs, switches, buttons, pads, keys that go down and up, a data wheel, endless knobs that click, a text screen, a pixel screen, a touchpad, lights by colour or by brightness; `LogView.tsx` the MIDI log tab; `PortPicker.tsx` the choice of ports; `Links.tsx` the footer for every tab (report a bug, the firmware's source, the page's source) and a bug link for the log and Help |
+| K5 | `src/install/` | putting a firmware on (27 Dec 2026): `wire` (WebUSB, one transfer at a time), `recipe` (ours made from the owner's file, every step checked by SHA-256), `send` (`sendBlocks` for a unit that answers every block, `sendTimed` for one that says nothing), `job` (progress, stop, what a broken attempt left, one tab at a time, a power warning that survives a reload) |
+| K6 | `src/files/` | `bytes` (SHA-256, CRC-32, hex), `zip` (reads zip files) |
+| K7 | `src/app/`, `src/style/` | the page: `Shell` (header, tabs with Back, notices, footer), `Start`, `Steps`, `Sending`, `Untested`, `useLive`, and the look all panels share (`base.css`: set `--accent` and `--onaccent`). `core/claims` holds what was tried on a unit |
 | K3 | `apps/ave100/` | `panel.json` (controls, lights, events, positions), `device.ts` (messages), `unit.ts` (demo unit), `sound.ts` (its singer), the pages |
 | K4 | `apps/sr18/` | `panel.json` (48 keys, pads, screen, dial, rules, memory proven free), `device.ts` (monitor ops, the key writer), `meaning.ts` (the log's words), `unit.ts` (demo unit), `model.ts`, the pages |
 
@@ -18,7 +21,9 @@ Shared parts for browser panels of MIDI devices, and two users of them: a mock-u
     uv run --no-project --with playwright python tests/browser.py    # clicks through both in Chrome; pictures in shots/
                                                                       # ONLY=sr18 for the SR-18 alone
 
-Nothing here has been tried on a unit. The Web MIDI port is written and tested against a fake; no test opens a real port.
+A panel names a fixed commit (`git+https://github.com/jonnosan/jtx-panel-kit.git#COMMIT`), imports `jtx-panel-kit/core/session` and so on, and
+needs `resolve: { dedupe: ["preact"] }` in its Vite config. The tests use fakes only: no test opens a real port or USB device. `src/install`
+has not sent a firmware to a real unit yet.
 
 ## How the parts fit
 
@@ -73,7 +78,8 @@ Nothing here has been tried on a unit. The Web MIDI port is written and tested a
 |---|---|
 | L1 | The SR-18 panel at 390 px wide: the whole panel scales down, so the number keys are about 9 px high. The librarian draws the groups apart and taller there; the kit's `Panel` can't yet |
 | L2 | A late *ping* reply can be taken for the next ping's (the monitor's replies carry no sequence number); after it a request's own match still refuses it |
-| L3 | `pacedSend` (firmware streams) is not in the kit: firmware sending is left out on purpose until a second panel needs it |
+| L3 | `sendTimed` waits between messages by the kit's timers; it doesn't hand the browser messages ahead of time, as the SR-18 librarian does. HID, STM32 update mode and SD cards have no sender here yet |
+| L6 | `apps/sr18` has PLAY and STOP swapped (PLAY is 19, STOP 20): don't copy its `panel.json` |
 | L5 | `tests/kit.test.ts` "a wheel kept turning can't hold a key back" counts messages against a clock and fails now and then (6 of 20 runs on `c227f35`, before the N parts); run it again |
 | L4 | The HD44780 character font of Wokwi Elements (MIT) is the one to take if a device's screen is that kind (plan PA5) |
 

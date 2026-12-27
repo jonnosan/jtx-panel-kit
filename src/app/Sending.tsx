@@ -20,6 +20,9 @@ export function Sending({ job, of, ready, label, send, stopMeans, none, running,
   held?: { why: ComponentChildren; well: string; else: string };
   failed: (s: Failed) => ComponentChildren;
 }) {
+  // whatever this tab showed before: a unit is being written to, and nothing here may say that its power can be cut
+  if (job.elsewhere && job.state.is !== "running" && !job.held)
+    return <div role="status" id="send-state"><div class="warn" id="elsewhere"><p><b>Another tab of this page is sending a firmware. Leave the unit's power on</b>, and go on in that tab.</p></div></div>;
   const s = job.state, at = s.is === "running" || s.is === "failed" ? s.confirmed : s.is === "done" ? of : 0;
   return (
     <>
@@ -41,7 +44,7 @@ export function Sending({ job, of, ready, label, send, stopMeans, none, running,
             <div class="row"><button class="main" id="held-end" onClick={() => job.release(true)}>{held?.well ?? "It finished"}</button><button id="held-else" onClick={() => job.release(false)}>{held?.else ?? "Five minutes have passed, and it hasn't"}</button>{s.cutOff && <button id="held-starts" onClick={() => job.release("starts")}>It starts normally</button>}</div></div>
         )}
         {s.is === "failed" && !job.held && (s.refused
-          ? <div id="elsewhere"><p class="bad">{s.why}</p><p>{s.refused === "browser" ? <>If another tab of this page is open, look there first. <b>Leave the unit's power on</b> until you know that none is sending.</> : job.elsewhere ? <><b>Leave the unit's power on:</b> that tab may be writing to it. Go on there.</> : "That tab isn't sending any more. Look there how it ended."}</p><button id="elsewhere-ok" onClick={() => job.reset()}>Close this</button></div>
+          ? <div id="elsewhere"><p class="bad">{s.why}</p><p>{s.refused === "browser" ? <>If another tab of this page is open, look there first. <b>Leave the unit's power on</b> until you know that none is sending.</> : "That tab isn't sending any more. Look there how it ended."}</p><button id="elsewhere-ok" onClick={() => job.reset()}>Close this</button></div>
           : failed(s))}
       </div>
     </>
