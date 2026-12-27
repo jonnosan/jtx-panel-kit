@@ -36,6 +36,13 @@ export interface LinkOptions {
   remember?: string;
   /** seconds a message to the owner stays */
   saySeconds?: number;
+  /** the page's own words in place of these */
+  words?: {
+    /** the browser didn't allow MIDI */
+    denied?: string;
+    /** the unit can't be let go of: a job runs */
+    holds?: (job: string) => string;
+  };
 }
 const NO_MIDI = { safari: "Safari has no Web MIDI. Use Chrome or Edge on a computer, or try the demo unit.", insecure: "Web MIDI needs the page over https.", "no-webmidi": "This browser has no Web MIDI. Use Chrome or Edge on a computer, or try the demo unit." } as const;
 /** Why this browser can't reach a unit over MIDI, in words, or null. */
@@ -77,10 +84,11 @@ export class Link {
   tell() {
     this.topics.tell("state");
   }
-  say(text: string) {
+  /** `stays`: until another message, or none, takes its place */
+  say(text: string, stays = false) {
     this.message = text;
     this.quiet?.();
-    this.quiet = text ? later(() => ((this.message = ""), (this.quiet = null), this.tell()), (this.o.saySeconds ?? 9) * 1000) : null;
+    this.quiet = text && !stays ? later(() => ((this.message = ""), (this.quiet = null), this.tell()), (this.o.saySeconds ?? 9) * 1000) : null;
     this.tell();
   }
   /** The unit answers. */
@@ -107,7 +115,7 @@ export class Link {
   }
   private refuse(): boolean {
     const job = this.holds;
-    if (job) this.say(`Not now: ${job}. Wait until that has ended, or stop it first.`);
+    if (job) this.say(this.o.words?.holds?.(job) ?? `Not now: ${job}. Wait until that has ended, or stop it first.`);
     return !!job;
   }
   /** Returns whether it began: not while a long job runs on the unit that is there. */
@@ -129,29 +137,30 @@ export class Link {
     try {
       access = await this.midi();
     } catch {
-      return this.say("The browser did not allow MIDI. Allow it for this page (the icon by the address) and try again."), false;
+      return this.say(this.o.words?.denied ?? "The browser did not allow MIDI. Allow it for this page (the icon by the address) and try again."), false;
     }
     if (turn !== this.turn || this.refuse()) return false; // the demo was started meanwhile, or it was clicked again; or a job began
     this.stop();
     const ports = (this.ports = this.o.remember ? new MidiPorts(access, this.o.remember) : new MidiPorts(access));
     this.mode = "unit";
-    this.wire(ports.port);
-    const s = this.session;
-    this.offs.push(
+    // the session hears of the port before anything that `begin` adds
+    this.wire(ports.port, (s) => this.offs.push(
       ports.watch((link, back) => {
-        if (link !== "open") s?.unplugged();
-        if (back) s?.recheck();
+        if (link !== "open") s.unplugged();
+        if (back) s.recheck();
         this.tell();
       }),
-    );
+    ));
+    const s = this.session;
     if (ports.link === "open") s?.recheck();
     else s?.unplugged();
     this.tell();
     return true;
   }
-  private wire(port: Port) {
+  private wire(port: Port, first: (s: Session) => void = () => undefined) {
     const s = (this.session = this.o.session(tap(port, (d, m) => this.o.log.add(d, m))));
     this.offs.push(s.subscribe(() => this.tell()), guardJobs(s));
+    first(s);
     const begin = () => {
       if (this.session !== s || this.ends) return;
       this.elsewhere = false;
@@ -184,12 +193,13 @@ export class Link {
     if (!this.elsewhere) return;
     this.say("");
     if (!keep(this.askKey, `${this.id} ${Date.now()} ${Math.random()}`)) return void none();
+    keep(this.askKey, null); // the others have been told; nothing of it stays in the browser
     this.offs.push(later(() => void (this.message || none()), 3000));
   }
   private heard(e: StorageEvent) {
     if (e.key === this.askKey && e.newValue && this.mode === "unit" && this.ends) {
       const job = this.session?.busy.holds("job");
-      if (job) return void keep(this.noKey, `${Date.now()} ${job}`);
+      if (job) return keep(this.noKey, `${Date.now()} ${job}`), void keep(this.noKey, null);
       void this.disconnect().then(() => this.say(TAKEN));
     } else if (e.key === this.askKey && e.newValue && !e.newValue.startsWith(this.id) && this.elsewhere) this.behind?.();
     else if (e.key === this.noKey && e.newValue && this.elsewhere) this.say(`It didn't let go: ${e.newValue.replace(/^\d+ /, "")}. Wait until that has ended.`);

@@ -35,6 +35,11 @@ export interface Kept {
   ticks: readonly string[];
 }
 
+/** Whether the owner of a kept way may be asked if things are still as they were, also before a Walk is made of it. */
+export function mayStand(steps: readonly WalkStep[], standsAfter: string | undefined, k: Kept) {
+  const at = (id: string) => steps.findIndex((s) => s.id === id);
+  return standsAfter !== undefined && at(k.step) > at(standsAfter);
+}
 export class Walk<S extends WalkStep = WalkStep> {
   at: string;
   private readonly on = new Set<string>();
@@ -154,8 +159,7 @@ export class Walk<S extends WalkStep = WalkStep> {
   }
   /** Whether the owner may be asked if things are still as they were: only when they had got past `standsAfter`. */
   mayStand(k: Kept) {
-    const { standsAfter } = this.rules;
-    return standsAfter !== undefined && this.index(k.step) > this.index(standsAfter);
+    return mayStand(this.steps, this.rules.standsAfter, k);
   }
   /** Goes on as far as what was kept allows. `still`: the owner has just said that things are as they were; it counts only if it `mayStand`. */
   restore(k: Kept, still: boolean) {

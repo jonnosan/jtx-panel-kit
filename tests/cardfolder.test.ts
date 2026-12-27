@@ -49,7 +49,7 @@ describe("the files on a card in this computer", () => {
   it("a card that is gone for one moment: its PyraOs.bin isn't taken for missing", async () => {
     const d = new Folder("CARD", { "PyraOs.bin": OTHER }), get = d.getFileHandle.bind(d);
     let once = true;
-    d.getFileHandle = async (n, o) => {
+    d.getFileHandle = async (n: string, o?: { create?: boolean }) => {
       if (once) throw ((once = false), new Err("NotFoundError"));
       return get(n, o);
     };
@@ -88,10 +88,21 @@ describe("the files on a card in this computer", () => {
       d.spoil = spoil;
       const r = await putInFolder(d, files, "PyraOs-old.bin", true);
       expect([r.is, r.text.includes(`${spoil} went onto the card damaged`), r.text.includes("Don't put the card in the unit")]).toEqual(["bad", true, spoil === "PyraOs.bin"]);
+      expect(r.is === "bad" && !!r.damaged).toBe(spoil === "PyraOs.bin"); // only the file that the unit takes
       d.spoil = "";
       expect((await putInFolder(d, files, "PyraOs-old.bin", true)).is).toBe("done");
       expect([[...d.on.keys()].sort(), same(d.get("PyraOs.bin"), OURS), same(d.get("PyraOs-stock.bin"), STOCK), same(d.get("PyraOs-old.bin"), OTHER)]).toEqual([["PyraOs-old.bin", "PyraOs-stock.bin", "PyraOs.bin"], true, true, true]);
     }
+  });
+  it("a card that took nothing still has the old file whole: not called damaged", async () => {
+    const d = new Folder("CARD", { "PyraOs.bin": OTHER }), get = d.getFileHandle.bind(d);
+    d.getFileHandle = async (n: string, o?: { create?: boolean }) => {
+      const h = await get(n, o);
+      return n === "PyraOs.bin" && o?.create ? { ...h, getFile: h.getFile.bind(h), createWritable: async () => ({ write: async () => undefined, close: async () => undefined, abort: async () => undefined }) } : h;
+    };
+    const r = await putInFolder(d, files, "PyraOs-old.bin", true);
+    expect(r).toMatchObject({ is: "bad", text: expect.stringContaining("the one from before is still on it, whole") });
+    expect([r.is === "bad" && !!r.damaged, same(d.get("PyraOs.bin"), OTHER)]).toEqual([false, true]);
   });
   it("a card that changed since it was looked at keeps its file", async () => {
     const d = new Folder("CARD", { "PyraOs.bin": STOCK }), get = d.getFileHandle.bind(d);

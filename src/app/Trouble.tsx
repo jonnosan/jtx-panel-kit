@@ -3,14 +3,21 @@ import type { ComponentChildren } from "preact";
 import type { Link } from "../core/link.js";
 import { PortPicker } from "../view/PortPicker.js";
 
-export function Trouble({ link, causes }: { link: Link; /** the device's own, most likely first */ causes: ComponentChildren }) {
+export function Trouble({ link, causes, title = "It does not answer", hint }: {
+  link: Link;
+  /** the device's own, most likely first */
+  causes: ComponentChildren;
+  title?: string;
+  /** under the ports: what they are called on this device */
+  hint?: ComponentChildren;
+}) {
   if (link.elsewhere)
     return <section id="unit-elsewhere"><h2>Another tab of this page is using the unit</h2><p>One tab drives a unit at a time.</p><div class="row"><button class="main" id="take-over" onClick={() => link.takeOver()}>Take over</button></div></section>;
   if (!link.silent) return null;
   return (
     <section id="trouble">
-      {link.ports && <><h2>Which ports</h2><PortPicker ports={link.ports} /></>}
-      {(!link.ports || link.ports.link === "open") && <><h2>It does not answer</h2>{causes}<p class="mute">The page sends nothing but a question, once a second, and goes on by itself when the unit answers.</p></>}
+      {link.ports && <><h2>Which ports</h2><PortPicker ports={link.ports} />{hint}</>}
+      {(!link.ports || link.ports.link === "open") && <><h2>{title}</h2>{causes}<p class="mute">The page sends nothing but a question, once a second, and goes on by itself when the unit answers.</p></>}
     </section>
   );
 }

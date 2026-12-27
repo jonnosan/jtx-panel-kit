@@ -1,7 +1,7 @@
 /** The frame of every panel: the name and the unit in sight at the top, the tabs, notices, the front panel (whole, or as a slim strip on
  *  the tabs that need the room), one view, and the links every page has (W10, W13, W14). It knows no device: words and views come in.
  *
- *  The tabs are in the address (#log), so Back goes to the tab before; a skip link jumps past the panel; arrow keys, Home and End move
+ *  The tabs are in the address (#log; #log-part for a part of one), so Back goes to the tab before; a skip link jumps past the panel; arrow keys, Home and End move
  *  between tabs, which are one Tab stop. */
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
@@ -36,8 +36,11 @@ export interface ShellProps {
   children: ComponentChildren;
 }
 const slug = (t: string) => `#${t.toLowerCase()}`;
-/** The tab an address names, or null. */
-export const tabOf = (tabs: readonly TabInfo[], hash: string) => tabs.find((t) => slug(t.id) === hash.toLowerCase())?.id ?? null;
+/** The tab an address names, or null. `#help-nothing` is a part of the tab `help`: the page's own to show, and left as it is. */
+export const tabOf = (tabs: readonly TabInfo[], hash: string) => {
+  const h = hash.toLowerCase();
+  return (tabs.find((t) => slug(t.id) === h) ?? tabs.find((t) => h.startsWith(`${slug(t.id)}-`)))?.id ?? null;
+};
 const focusTab = (id: string) => setTimeout(() => document.getElementById(`tab-${id}`)?.focus(), 0);
 
 export function Shell(p: ShellProps) {

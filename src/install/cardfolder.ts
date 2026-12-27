@@ -31,7 +31,7 @@ export interface CardRules {
   room: string;
 }
 /** `ask`: is it the card? The owner says so, and it is called again with `sure`. */
-export type OnCard = { is: "done"; text: string } | { is: "ask"; text: string } | { is: "bad"; text: string };
+export type OnCard = { is: "done"; text: string } | { is: "ask"; text: string } | { is: "bad"; text: string; /** the file that the unit takes lies damaged on the card: the page must go on saying so */ damaged?: boolean };
 
 /** what computers leave on every card */
 const NOISE = /^\.|^System Volume Information$|^\$RECYCLE\.BIN$/i;
@@ -55,7 +55,8 @@ async function read(dir: FolderLike, name: string, largest: number): Promise<Uin
 /** What went onto a card wrong, by us: not the owner's, so it isn't kept as if it were. */
 const spoiled: Uint8Array[] = [];
 class Spoiled extends Error {
-  constructor(readonly file: string) {
+  /** `nothing`: the old file is still there, whole */
+  constructor(readonly file: string, readonly nothing: boolean) {
     super(`${file} doesn't read back right`);
   }
 }
@@ -70,8 +71,9 @@ async function write(dir: FolderLike, name: string, bytes: Uint8Array, largest: 
   }
   const back = await read(dir, name, largest);
   if (!(back instanceof Uint8Array) || !same(back, bytes)) {
-    if (back instanceof Uint8Array && !(before && same(back, before))) spoiled.push(back); // the old file again: the card took nothing
-    throw new Spoiled(name);
+    const nothing = back instanceof Uint8Array && !!before && same(back, before); // the old file again: the card took nothing
+    if (back instanceof Uint8Array && !nothing) spoiled.push(back);
+    throw new Spoiled(name, nothing);
   }
 }
 /** `Old.bin`: `Old2.bin`, and so on. */
@@ -136,7 +138,8 @@ export async function putInFolder(dir: FolderLike, files: readonly [CardFile, ..
   } catch (e) {
     const name = e instanceof Error ? e.name : "", why = e instanceof Error ? e.message : String(e);
     const on = done.length ? ` On the card so far: ${done.join(", ")}.` : "";
-    if (e instanceof Spoiled) return { is: "bad", text: `${e.file} went onto the card damaged.${e.file === LIVE ? " Don't put the card in the unit like this." : ""} Choose the card again: it is written once more. If it happens again, the card or its reader is failing.${on}` };
+    if (e instanceof Spoiled && e.nothing) return { is: "bad", text: `The card didn't take ${e.file}: the one from before is still on it, whole. Choose the card again: it is written once more. If it happens again, the card or its reader is failing.${on}` };
+    if (e instanceof Spoiled) return { is: "bad", text: `${e.file} went onto the card damaged.${e.file === LIVE ? " Don't put the card in the unit like this." : ""} Choose the card again: it is written once more. If it happens again, the card or its reader is failing.${on}`, ...(e.file === LIVE ? { damaged: true } : {}) };
     if (name === "NotAllowedError" || name === "NoModificationAllowedError") return { is: "bad", text: `Writing there wasn't allowed. Choose the card again and allow it when the browser asks. If the card has a small lock, slide it open. On a Mac, look at System Settings > Privacy & Security > Files and Folders: the browser needs Removable Volumes.${on}` };
     if (name === "QuotaExceededError") return { is: "bad", text: `The card is full: ${rules.room} must be free.${on}` };
     return { is: "bad", text: `It didn't work: ${why}. Is the card still in? Choose it again: it goes on from what is there.${on}` };

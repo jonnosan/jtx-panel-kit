@@ -159,4 +159,40 @@ describe("the unit a page works with", () => {
     expect([b.link.elsewhere, b.link.message]).toEqual([true, expect.stringContaining("doesn't answer")]);
     a.link.stop(), b.link.stop();
   }, 10_000);
+  it("what `begin` adds hears of the port after the session does, also where the lock is given at once", async () => {
+    const { midi } = box(), seen: string[] = [];
+    const nav = Object.getOwnPropertyDescriptor(navigator, "locks") ?? Object.getOwnPropertyDescriptor(Object.getPrototypeOf(navigator), "locks");
+    Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+    try {
+      const { link } = tab(`t${n++}`, midi, { begin: (s) => link.ports!.watch(() => seen.push(s.status.phase)) });
+      await link.connect();
+      await choose(link);
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen).not.toContain("unplugged");
+      link.stop();
+    } finally { if (nav) Object.defineProperty(navigator, "locks", nav); }
+  });
+  it("a take-over leaves nothing in the browser's storage", async () => {
+    const { midi } = box(), name = `t${n++}`, a = tab(name, midi), b = tab(name, midi);
+    await a.link.connect(), await choose(a.link);
+    await b.link.connect(), await wait(700);
+    expect(b.link.elsewhere).toBe(true);
+    b.link.takeOver();
+    await wait(600);
+    expect([a.link.mode, b.link.elsewhere]).toEqual(["none", false]);
+    expect([...store.keys()].filter((k) => k.includes("wanted"))).toEqual([]);
+    b.link.stop();
+  });
+  it("the page's own words, and a message that stays", async () => {
+    const { midi } = box(), { link } = tab(`t${n++}`, midi, { saySeconds: 0.02, words: { denied: "No MIDI for you." } }, async () => { throw new Error("no"); });
+    await link.connect();
+    expect(link.message).toBe("No MIDI for you.");
+    await wait(60);
+    expect(link.message).toBe("");
+    link.say("Read this.", true);
+    await wait(60);
+    expect(link.message).toBe("Read this.");
+    link.say("");
+    expect(link.message).toBe("");
+  });
 });
