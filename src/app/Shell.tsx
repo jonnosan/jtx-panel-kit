@@ -4,7 +4,7 @@
  *  The tabs are in the address (#log), so Back goes to the tab before; a skip link jumps past the panel; arrow keys, Home and End move
  *  between tabs, which are one Tab stop. */
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect } from "preact/hooks";
+import { useLayoutEffect, useRef } from "preact/hooks";
 import type { Report } from "../core/report.js";
 import { Footer, type Sources } from "../view/Links.js";
 
@@ -41,11 +41,7 @@ const focusTab = (id: string) => setTimeout(() => document.getElementById(`tab-$
 
 export function Shell(p: ShellProps) {
   const { tabs, tab, go } = p, first = tabs[0]?.id ?? "";
-  useEffect(() => {
-    // a page opened at #log starts there
-    const at = tabOf(tabs, location.hash);
-    if (at && at !== tab) go(at, true);
-  }, []);
+  const opened = useRef(false);
   // with the drawing, not a frame later: Back may come straight after a click
   useLayoutEffect(() => {
     const pop = () => {
@@ -58,7 +54,10 @@ export function Shell(p: ShellProps) {
         /* a page opened as a file in a sandbox has no address to change */
       }
     };
-    if ((tabOf(tabs, location.hash) ?? first) !== tab) write(tab);
+    const at = tabOf(tabs, location.hash);
+    if (!opened.current && at && at !== tab) go(at, true); // a page opened at #log starts there
+    else if ((at ?? first) !== tab) write(tab);
+    opened.current = true;
     addEventListener("popstate", pop);
     return () => removeEventListener("popstate", pop);
   }, [tab, tabs, go]);

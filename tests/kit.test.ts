@@ -223,7 +223,7 @@ describe("G1 choosing ports", () => {
     expect(q.link).toBe("none");
     expect(samePort([{ id: "1", name: "A" }], { id: "9", name: "B" })).toBeNull();
   });
-  it("a second interface of the same name is never taken for the unplugged one; the real one coming back is", async () => {
+  it("two interfaces of one name: unplugged, neither the other nor one with a new id is taken; the same id is", async () => {
     const midi = new FakeMidi();
     midi.plug("a1", "Interface");
     midi.plug("b1", "Interface");
@@ -235,9 +235,49 @@ describe("G1 choosing ports", () => {
     expect(p.link).toBe("unplugged");
     p.port.send(Uint8Array.of(0xf0, 0xf7));
     expect(midi.outs.get("b1")?.got.length).toBe(0);
-    midi.plug("a2", "Interface");
+    midi.unplug("b1"); // a hub taken away, and one of them back first with another id
+    midi.plug("x9", "Interface");
     await tick();
-    expect([p.link, p.chosen.output?.id]).toEqual(["open", "a2"]);
+    expect(p.link).toBe("unplugged");
+    midi.plug("a1", "Interface");
+    await tick();
+    expect([p.link, p.chosen.output?.id]).toEqual(["open", "a1"]);
+  });
+  it("a port that opens slowly doesn't undo a later choice, and the session is told to ask again", async () => {
+    const midi = new FakeMidi();
+    for (const id of ["a", "b", "c"]) midi.plug(id, id.toUpperCase());
+    const p = new MidiPorts(midi, null), backs: boolean[] = [];
+    await p.choose("input", "c");
+    await p.choose("output", "c");
+    let open: () => void = () => undefined;
+    (midi.outs.get("a") as { open?: () => Promise<unknown> }).open = () => new Promise<void>((r) => (open = r));
+    p.watch((_l, back) => backs.push(back));
+    const slow = p.choose("output", "a"), quick = p.choose("output", "b");
+    midi.ears.forEach((e) => e({})); // the browser tells of a port being opened
+    await quick;
+    await tick();
+    open();
+    await slow;
+    await tick();
+    p.port.send(Uint8Array.of(0xf0, 0xf7));
+    expect([p.chosen.output?.id, midi.outs.get("a")?.got.length, midi.outs.get("b")?.got.length, backs.includes(true)]).toEqual(["b", 0, 1, true]);
+  });
+  it("a stream ends when its port went, also if it came straight back", async () => {
+    const midi = new FakeMidi();
+    midi.plug("a", "A");
+    const p = new MidiPorts(midi, null);
+    await p.choose("input", "a");
+    await p.choose("output", "a");
+    const s = p.stream();
+    s.send(Uint8Array.of(0xf0, 1, 0xf7));
+    midi.unplug("a");
+    await tick();
+    expect(s.lost()).toMatch(/gone/);
+    midi.plug("a", "A");
+    await tick();
+    expect(p.link).toBe("open");
+    expect(() => s.send(Uint8Array.of(0xf0, 2, 0xf7))).toThrow(/for a moment/);
+    expect(midi.outs.get("a")?.got.length).toBe(0);
   });
   it("a remembered port that turns up later is taken then; with two of the name, or once the owner chose, none is", async () => {
     const kept = { input: "Unit", output: "Unit" };

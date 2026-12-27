@@ -16,7 +16,7 @@ export function Sending({ job, of, ready, label, send, stopMeans, none, running,
   none: ComponentChildren;
   running: (confirmed: number, of: number) => string;
   done: ComponentChildren;
-  /** only for units whose power must stay on after some failures: how long to wait and what to look for */
+  /** for units whose power must stay on after some failures: how long to wait and what to look for */
   held?: { why: ComponentChildren; well: string; else: string };
   failed: (s: Failed) => ComponentChildren;
 }) {
@@ -36,11 +36,13 @@ export function Sending({ job, of, ready, label, send, stopMeans, none, running,
         {s.is === "none" && <p class="mute">{none}</p>}
         {s.is === "running" && <p>{running(s.confirmed, s.of)}</p>}
         {s.is === "done" && <p class="good">✓ {done}</p>}
-        {s.is === "failed" && job.held && held && (
-          <div class="warn" id="keep-on"><p class="bad">{s.why}</p>{held.why}
-            <div class="row"><button class="main" id="held-end" onClick={() => job.release(true)}>{held.well}</button><button id="held-else" onClick={() => job.release(false)}>{held.else}</button></div></div>
+        {s.is === "failed" && job.held && (
+          <div class="warn" id="keep-on"><p class="bad">{s.why}</p>{held?.why ?? <p><b>Leave the unit's power on.</b> It may still be writing. Wait five minutes, then say what it did.</p>}
+            <div class="row"><button class="main" id="held-end" onClick={() => job.release(true)}>{held?.well ?? "It finished"}</button><button id="held-else" onClick={() => job.release(false)}>{held?.else ?? "Five minutes have passed, and it hasn't"}</button></div></div>
         )}
-        {s.is === "failed" && !job.held && failed(s)}
+        {s.is === "failed" && !job.held && (s.elsewhere
+          ? <div id="elsewhere"><p class="bad">{s.why}</p><p><b>Leave the unit's power on:</b> that tab may be writing to it. Go on there.</p><button id="elsewhere-ok" onClick={() => job.reset()}>Close this</button></div>
+          : failed(s))}
       </div>
     </>
   );

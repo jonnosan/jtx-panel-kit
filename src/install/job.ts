@@ -1,21 +1,28 @@
 /** One firmware on its way, as a page needs it: how far it is, stopping (asked twice), what it left behind, and the browser kept from
  *  spoiling it (screen awake, a question before the tab closes, one tab at a time).
  *
- *  What a broken attempt left is remembered, also over a reload: from the block that may begin to erase until a firmware has gone in
- *  whole, `hurt` is true and the page may not say that nothing was changed. The mark is written before that block goes out. A demo
- *  unit's troubles are never mixed with a real unit's (`use`). */
+ *  What an attempt left is remembered in the browser, also over a reload (the mark), and always written before the block that makes
+ *  it true goes out:
+ *    "written"  the unit may have begun to erase or write, and no firmware has gone in whole since;
+ *    "last"     it may be rewriting its own update mode: its power must stay on, also after a reload (`held`);
+ *    "sent"     everything went to a unit that answers nothing, and it hasn't been asked since.
+ *  Other tabs share the mark. While one of them sends (`elsewhere`), a mark is no broken attempt but one under way: nothing here may
+ *  clear it, or lead to the unit's power being cut. A demo unit's troubles are never mixed with a real unit's (`use`). */
 import { KeepAwake, warnOnLeave } from "../core/guards.js";
 import { keep, kept } from "../core/store.js";
 import type { Outcome, Watch } from "./send.js";
 
+type Failed = Extract<Outcome, { is: "failed" }>;
 export type SendState =
   | { is: "none" }
   | { is: "running"; confirmed: number; of: number }
   | Extract<Outcome, { is: "done" }>
-  | (Extract<Outcome, { is: "failed" }> & { /** its owner has said that this did not end well */ ended?: boolean });
+  | (Failed & { /** its owner has said that this did not end well */ ended?: boolean; /** not sent: another tab is sending */ elsewhere?: boolean });
+export type Mark = "written" | "last" | "sent";
 
 interface LocksLike {
-  request(name: string, opts: { ifAvailable: boolean }, fn: (lock: unknown) => Promise<unknown>): Promise<unknown>;
+  request(name: string, opts: { ifAvailable?: boolean; mode?: "exclusive" | "shared" }, fn: (lock: unknown) => Promise<unknown>): Promise<unknown>;
+  query?(): Promise<{ held?: { name?: string }[] }>;
 }
 export interface JobOptions {
   /** the name of this unit in this browser: for the mark and the lock */
@@ -23,33 +30,121 @@ export interface JobOptions {
   blocks: number;
   /** the first block (from 0) that may make the unit erase or write; Infinity: only once it has the last one */
   firstWritten: number;
+  /** the unit answers nothing while it is sent to: "done" isn't known to have worked until it is asked (`runs`) */
+  silent?: boolean;
   tell(): void;
+  /** the page was loaded with a unit whose power must stay on: show the step that says so */
+  restored?(): void;
   awake?: Pick<KeepAwake, "start" | "stop">;
   locks?: LocksLike | null;
 }
 export const BUSY_TAB = "Another tab of this page is sending a firmware. Nothing was sent from here.";
+const CUT_OFF = "The page was closed or loaded again while the last part was on its way.";
 
 export class SendJob {
   state: SendState = { is: "none" };
   /** the owner has asked to stop, and must say it again */
   stopping = false;
-  hurt = false;
+  /** another tab of this page is sending to a real unit just now */
+  elsewhere = false;
   private real = true;
+  /** whether other tabs have been looked for since the page was loaded */
+  private looked = false;
+  /** the real unit's mark, for a browser that keeps nothing */
+  private memory: Mark | null = null;
+  private stored = true;
+  private demo: Mark | null = null;
   private stopper: AbortController | null = null;
   private unwarn: (() => void) | null = null;
+  private letGo: (() => void) | null = null;
   private readonly awake: Pick<KeepAwake, "start" | "stop">;
   private readonly key: string;
+  private readonly lock: string;
+  private readonly locks: LocksLike | null;
+  /** resolves once other tabs have been looked for and what they left is known */
+  readonly ready: Promise<void>;
 
   constructor(private readonly o: JobOptions) {
     this.awake = o.awake ?? new KeepAwake();
     this.key = `${o.name}:half-written`;
-    this.use(true);
+    this.lock = `${o.name}:send`;
+    const locks = o.locks === undefined ? ((globalThis.navigator as unknown as { locks?: LocksLike } | undefined)?.locks ?? null) : o.locks;
+    this.locks = locks?.request ? locks : null;
+    this.ready = this.look();
+    globalThis.addEventListener?.("storage", (e) => {
+      const k = (e as StorageEvent).key;
+      if (k === this.key || k === null) void this.look();
+    });
   }
+
+  // ---- what is remembered
+  private get mark(): Mark | null {
+    if (!this.real) return this.demo;
+    const k = kept(this.key);
+    if (k === "written" || k === "last" || k === "sent") return k;
+    return k !== null ? "written" : this.stored ? null : this.memory;
+  }
+  private set mark(m: Mark | null) {
+    if (!this.real) this.demo = m;
+    else {
+      this.memory = m;
+      this.stored = keep(this.key, m);
+    }
+  }
+  /** An attempt may have left the unit half-written (this one or an earlier one, in any tab). */
+  get hurt() {
+    return this.mark === "written" || this.mark === "last";
+  }
+  /** The same, and it is over: the page may say that the unit won't start, and offer to bring it back. */
+  get broke() {
+    return this.hurt && !this.held && !this.running && (!this.real || (this.looked && !this.elsewhere));
+  }
+  /** Everything went to a unit that says nothing by itself: ask it. */
+  get unasked() {
+    return this.mark === "sent";
+  }
+
+  // ---- other tabs
+  /** Is another tab sending? If so, wait until it lets go, then see what it left. */
+  private async look(): Promise<void> {
+    let there = false;
+    try {
+      there = !!(await this.locks?.query?.())?.held?.some((l) => l.name === this.lock);
+    } catch {
+      /* no answer: taken as nobody */
+    }
+    if (this.running || this.letGo) there = false; // it is this tab's own
+    const was = this.elsewhere;
+    this.elsewhere = there;
+    this.looked = true;
+    if (there && !was)
+      void this.locks?.request(this.lock, { mode: "shared" }, async () => undefined).catch(() => undefined).then(() => {
+        this.elsewhere = false;
+        return this.look();
+      });
+    if (!there && this.real && this.mark === "last" && this.state.is === "none") {
+      // the page that sent is gone: its owner still has to be told to leave the power on
+      this.set({ is: "failed", confirmed: this.o.blocks - 1, written: true, stopped: false, keepOn: true, why: CUT_OFF });
+      this.o.restored?.();
+    } else if (this.held && !this.letGo && this.real && this.mark !== "last") this.set({ is: "none" }); // its owner has said so in another tab
+    else this.o.tell();
+  }
+  /** The lock, or null if another tab has it. Rejects if the browser can't say. */
+  private take(): Promise<(() => void) | null> {
+    const locks = this.locks;
+    if (!locks) return Promise.resolve(() => undefined);
+    return new Promise((ok, no) => {
+      void locks.request(this.lock, { ifAvailable: true }, (lock) => (lock ? new Promise<void>((done) => ok(() => done())) : (ok(null), Promise.resolve()))).catch(no);
+    });
+  }
+
   /** From now on it is a real unit (true) or the demo unit. */
   use(real: boolean) {
-    if (this.running) return;
+    if (this.running || this.held) return;
     this.real = real;
-    this.hurt = real && kept(this.key) !== null;
+    this.demo = null;
+    this.state = { is: "none" };
+    if (real) void this.look();
   }
   get running() {
     return this.state.is === "running";
@@ -65,14 +160,10 @@ export class SendJob {
   }
   private set(s: SendState) {
     this.state = s;
-    const guard = this.real && (this.running || this.held);
-    if (guard) this.unwarn ??= warnOnLeave();
+    if (this.real && (this.running || this.held)) this.unwarn ??= warnOnLeave();
     else (this.unwarn?.(), (this.unwarn = null));
+    if (!this.running && !this.held) (this.letGo?.(), (this.letGo = null)); // other tabs wait as long as the power must stay on
     this.o.tell();
-  }
-  private mark(on: boolean) {
-    this.hurt = on;
-    if (this.real) keep(this.key, on ? new Date().toISOString() : null);
   }
   /** Forget the last attempt's outcome (not what it did to the unit). */
   reset() {
@@ -80,31 +171,36 @@ export class SendJob {
     this.set({ is: "none" });
   }
 
-  /** `send` is one of send.ts's senders, given what to report to. `keepOnFrom` as in its plan: for a fault of the page's own. */
+  /** `send` is one of send.ts's senders, given what to report to. `keepOnFrom` as in its plan. */
   async run(send: (w: Watch) => Promise<Outcome>, keepOnFrom = Infinity): Promise<void> {
     if (this.running || this.held) return;
-    const locks = this.o.locks === undefined ? ((globalThis.navigator as unknown as { locks?: LocksLike } | undefined)?.locks ?? null) : this.o.locks;
-    if (!this.real || !locks?.request) return this.go(send, keepOnFrom);
-    this.set({ is: "running", confirmed: 0, of: this.o.blocks }); // at once: a second click must find it running
-    await locks.request(`${this.o.name}:send`, { ifAvailable: true }, async (lock) => {
-      if (lock) await this.go(send, keepOnFrom);
-      else this.set({ is: "failed", confirmed: 0, written: false, stopped: false, why: BUSY_TAB });
-    });
-  }
-  private async go(send: (w: Watch) => Promise<Outcome>, keepOnFrom: number) {
-    const { blocks: of } = this.o, from = Math.min(this.o.firstWritten, of - 1), before = this.hurt;
-    const reach = (confirmed: number) => {
-      if (confirmed >= from && confirmed < of && !this.hurt) this.mark(true);
-    };
-    this.stopper = new AbortController();
+    const stopper = (this.stopper = new AbortController());
     this.stopping = false;
+    this.set({ is: "running", confirmed: 0, of: this.o.blocks }); // at once: a second click must find it running
+    const nothing = (why: string, more: { elsewhere?: boolean } = {}) => this.set({ is: "failed", confirmed: 0, written: false, stopped: false, why, ...more });
+    if (this.real) {
+      try {
+        this.letGo = await this.take();
+      } catch (e) {
+        return nothing(`The browser couldn't tell whether another tab is sending. Nothing was sent: load the page again. (${(e as Error).message})`);
+      }
+      if (!this.letGo) return (nothing(BUSY_TAB, { elsewhere: true }), void this.look());
+    }
+    await this.go(send, keepOnFrom, stopper);
+  }
+  private async go(send: (w: Watch) => Promise<Outcome>, keepOnFrom: number, stopper: AbortController) {
+    const { blocks: of, silent } = this.o, from = Math.min(this.o.firstWritten, of - 1), before = this.mark; // read now: another tab may have left one
+    const reach = (confirmed: number) => {
+      if (confirmed >= of) return;
+      const m: Mark | null = confirmed >= keepOnFrom ? "last" : confirmed >= from ? "written" : null;
+      if (m && this.mark !== m) this.mark = m;
+    };
     let confirmed = 0, end: SendState;
-    this.set({ is: "running", confirmed, of });
     void this.awake.start();
     try {
       reach(0);
       end = await send({
-        signal: this.stopper.signal,
+        signal: stopper.signal,
         progress: (n) => {
           confirmed = n;
           reach(n); // before the next block goes out
@@ -112,11 +208,10 @@ export class SendJob {
         },
       });
     } catch (e) {
-      end = { is: "failed", confirmed, written: true, stopped: false, ...(confirmed >= keepOnFrom ? { keepOn: true } : {}), why: `Something went wrong in the page: ${(e as Error).message}` };
+      end = { is: "failed", confirmed, written: confirmed >= from, stopped: false, ...(confirmed >= keepOnFrom ? { keepOn: true } : {}), why: `Something went wrong in the page: ${(e as Error).message}` };
     }
     // stopped or broken before anything was written: only what an earlier attempt left still stands
-    const hurt = end.is === "done" ? false : before || (end.is === "failed" && end.written);
-    if (hurt !== this.hurt) this.mark(hurt);
+    this.mark = end.is === "done" ? (silent ? "sent" : null) : end.is === "failed" && end.written ? (end.keepOn ? "last" : "written") : before === "last" ? "written" : before;
     this.stopping = false;
     this.stopper = null;
     this.awake.stop();
@@ -129,14 +224,24 @@ export class SendJob {
     this.stopping = sure !== false;
     this.o.tell();
   }
-  /** The unit has answered in normal use: it runs, so whatever broke off before has been put right. */
-  runs() {
-    if (!this.running && !this.held && this.hurt) this.mark(false);
+  /** The unit has answered in normal use, or its owner says that it starts: whatever broke off before has been put right. Never while a
+   *  tab is sending. Returns whether nothing is remembered any more. */
+  async runs(): Promise<boolean> {
+    if (this.running || this.held) return false;
+    if (this.mark === null) return true;
+    if (this.real) {
+      const free = await this.take().catch(() => null);
+      if (!free) return (void this.look(), false);
+      if (!this.running && !this.held) this.mark = null;
+      free();
+    } else this.mark = null;
+    this.o.tell();
+    return this.mark === null;
   }
   /** Its owner says what the unit showed in the end. */
   release(well: boolean) {
     if (this.state.is !== "failed" || !this.held) return;
-    if (well) this.mark(false);
+    this.mark = well ? null : "written";
     this.set(well ? { is: "done" } : { ...this.state, keepOn: false, ended: true });
   }
 }

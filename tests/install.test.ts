@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { sha256, toHex } from "../src/files/bytes.js";
 import { build, type Recipe } from "../src/install/recipe.js";
-import { type BlockPlan, sendBlocks, sendTimed, type TimedPlan } from "../src/install/send.js";
+import { type BlockPlan, sendBlocks, sendTimed, type Stream, type TimedPlan } from "../src/install/send.js";
 import { openUsb, type UsbDeviceLike, type UsbUnit, usbWire, type Wire, WireError } from "../src/install/wire.js";
 
 const BLOCK = 4, BLOCKS = 6;
@@ -88,12 +88,13 @@ describe("blocks with answers", () => {
 });
 
 describe("timed messages", () => {
+  const to = (send: (m: Uint8Array) => void, lost: () => string | null = () => null): Stream => ({ send: (m) => void send(m), lost });
   const timed = async (o: Partial<TimedPlan> = {}): Promise<TimedPlan> => ({
     allowed: [await sha256(image)], messages: (i) => Array.from({ length: BLOCKS }, (_, n) => i.slice(n * BLOCK, (n + 1) * BLOCK)), waitMs: () => 0, firstWritten: Infinity, ...o,
   });
   it("sends all of them, each wait after its message, also after the last", async () => {
     const at: number[] = [], left: number[] = [], t0 = performance.now();
-    expect(await sendTimed(() => void at.push(performance.now() - t0), image, await timed({ waitMs: (n) => (n === 1 ? 60 : 5) }), { left: (ms) => left.push(ms) })).toEqual({ is: "done" });
+    expect(await sendTimed(to(() => void at.push(performance.now() - t0)), image, await timed({ waitMs: (n) => (n === 1 ? 60 : 5) }), { left: (ms) => left.push(ms) })).toEqual({ is: "done" });
     expect(at.length).toBe(BLOCKS);
     expect((at[2] ?? 0) - (at[1] ?? 0)).toBeGreaterThanOrEqual(58);
     expect(left).toEqual([80, 20, 15, 10, 5, 0]);
@@ -101,20 +102,31 @@ describe("timed messages", () => {
   });
   it("a unit that writes only once it has everything: stopped part-way, nothing was written", async () => {
     const c = new AbortController(), got: number[] = [];
-    const r = await sendTimed((m) => { got.push(m[0] ?? 0); if (got.length === 3) c.abort(); }, image, await timed(), { signal: c.signal });
+    const r = await sendTimed(to((m) => { got.push(m[0] ?? 0); if (got.length === 3) c.abort(); }), image, await timed(), { signal: c.signal });
     expect([got.length, r]).toEqual([3, { is: "failed", confirmed: 3, written: false, stopped: true, why: "Stopped." }]);
   });
   it("a port that fails on the last message may have completed the file; one that writes as it goes may have written", async () => {
     const failAt = (k: number) => { let n = 0; return () => { if (++n === k) throw new Error("gone"); }; };
-    expect(await sendTimed(failAt(BLOCKS), image, await timed())).toMatchObject({ written: true });
-    expect(await sendTimed(failAt(3), image, await timed())).toMatchObject({ written: false });
-    expect(await sendTimed(failAt(3), image, await timed({ firstWritten: 1 }))).toMatchObject({ written: true });
-    expect(await sendTimed(failAt(1), image, await timed({ firstWritten: 1 }))).toMatchObject({ written: false });
+    expect(await sendTimed(to(failAt(BLOCKS)), image, await timed())).toMatchObject({ written: true });
+    expect(await sendTimed(to(failAt(3)), image, await timed())).toMatchObject({ written: false });
+    expect(await sendTimed(to(failAt(3)), image, await timed({ firstWritten: 1 }))).toMatchObject({ written: true });
+    expect(await sendTimed(to(failAt(1)), image, await timed({ firstWritten: 1 }))).toMatchObject({ written: false });
   });
   it("another image isn't sent", async () => {
     let n = 0;
-    expect(await sendTimed(() => n++, new Uint8Array(4), await timed())).toMatchObject({ is: "failed", written: false });
+    expect(await sendTimed(to(() => n++), new Uint8Array(4), await timed())).toMatchObject({ is: "failed", written: false });
     expect(n).toBe(0);
+  });
+});
+
+describe("a stream over a port that goes", () => {
+  const timed = async (o: Partial<TimedPlan> = {}): Promise<TimedPlan> => ({ allowed: [await sha256(image)], messages: (i) => Array.from({ length: BLOCKS }, (_, n) => i.slice(n * BLOCK, (n + 1) * BLOCK)), waitMs: () => 1, firstWritten: Infinity, ...o });
+  it("gone, also for a moment, ends it there: never done with a part missing", async () => {
+    for (let at = 1; at <= BLOCKS; at++) {
+      let n = 0;
+      const r = await sendTimed({ send: () => void n++, lost: () => (n >= at ? "The MIDI port went away for a moment." : null) }, image, await timed({ keepOnAtEnd: true }));
+      expect([n, r]).toEqual([at, { is: "failed", confirmed: at, written: at === BLOCKS, stopped: false, why: "The MIDI port went away for a moment.", ...(at === BLOCKS ? { keepOn: true } : {}) }]);
+    }
   });
 });
 

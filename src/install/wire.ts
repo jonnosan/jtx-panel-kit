@@ -109,7 +109,7 @@ export function usbWire(d: UsbDeviceLike, unit: Pick<UsbUnit, "endpoint" | "pack
       open();
       const got = await within(d.transferIn(unit.endpoint, unit.packet).catch(broke), ms);
       if (!got) {
-        await close();
+        void close(); // not waited for: a device that hangs must not hide the outcome
         return null;
       }
       if ((got.status ?? "ok") !== "ok" || !got.data) throw new WireError("An answer arrived damaged.");

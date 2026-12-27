@@ -7,7 +7,7 @@
  *  - The page never changes port by itself. When the chosen port goes, the link says "unplugged" and sends nothing; when the
  *    same port comes back (the same id, or the one port with its name that wasn't there while the chosen one was) it is taken
  *    again and the link says "back", so the session checks with a ping before anything else (`Session.recheck`). Another port
- *    appearing changes nothing, nor does a second interface of the same name that was there all along.
+ *    appearing changes nothing. Where two had the name, only the same id is taken again: else the owner chooses.
  *  - A port that won't open is "failed": on Windows most interfaces serve one program at a time, so another may have it.
  *  - Incoming bytes go through the reassembler (port.ts): real-time bytes out, a SysEx in pieces joined.
  *  - `send(message, at)` passes the time on to the browser, which sends it then.
@@ -65,12 +65,12 @@ function list<P extends MidiPortLike>(m: PortMap<P>): Choice[] {
   return out;
 }
 /** The port to stay on: the chosen id if it is there, else the one port with exactly the chosen name, else none. Never another:
- *  `before` holds the ids that were listed beside the chosen one, so a port among them is another device. */
-export function samePort(ports: Choice[], chosen: Choice | null, before: ReadonlySet<string> = new Set()): Choice | null {
+ *  with a `twin` (two ports had that name at once) a name says nothing. */
+export function samePort(ports: Choice[], chosen: Choice | null, twin = false): Choice | null {
   if (!chosen) return null;
   const byId = ports.find((p) => p.id === chosen.id);
-  if (byId) return byId;
-  const named = ports.filter((p) => p.name === chosen.name && !before.has(p.id));
+  if (byId || twin) return byId ?? null;
+  const named = ports.filter((p) => p.name === chosen.name);
   return named.length === 1 ? (named[0] as Choice) : null;
 }
 
@@ -117,8 +117,12 @@ export class MidiPorts {
   private listWatchers = new Set<() => void>();
   /** a remembered name whose port isn't there yet */
   private wanted: Record<Side, string | null> = { input: null, output: null };
-  /** the ids listed while the chosen port was there */
-  private beside: Record<Side, ReadonlySet<string>> = { input: new Set(), output: new Set() };
+  /** another port had the chosen one's name while both were there */
+  private twin: Record<Side, boolean> = { input: false, output: false };
+  /** the choice `follow` is working on: a port that opens late must not undo a later choice */
+  private turn = 0;
+  /** counts every change of the link */
+  private epoch = 0;
   private readonly re = new MidiReassembler((m) => tellAll(this.ears, m));
   private readonly onMessage = (e: { data: Uint8Array | null }) => e.data && this.re.push(e.data);
   private readonly onState = () => {
@@ -179,7 +183,7 @@ export class MidiPorts {
   choose(side: Side, id: string | null): Promise<void> {
     this.chosen[side] = id === null ? null : (this.ports(side).find((p) => p.id === id) ?? null);
     this.wanted[side] = null;
-    this.beside[side] = new Set();
+    this.twin[side] = false;
     this.problem = "";
     keepPorts(this.key, side, this.chosen[side]?.name ?? null);
     return this.follow(true);
@@ -199,12 +203,12 @@ export class MidiPorts {
 
   private find(side: Side): Choice | null {
     const ports = this.ports(side), chosen = this.chosen[side];
-    if (chosen && ports.some((p) => p.id === chosen.id)) this.beside[side] = new Set(ports.map((p) => p.id));
-    return samePort(ports, chosen, this.beside[side]);
+    if (chosen && ports.some((p) => p.id === chosen.id) && ports.some((p) => p.id !== chosen.id && p.name === chosen.name)) this.twin[side] = true;
+    return samePort(ports, chosen, this.twin[side]);
   }
   /** Take the chosen ports where they are now. */
   private async follow(chose = false) {
-    const was = this.link;
+    const was = this.link, turn = ++this.turn;
     const i = this.find("input");
     const o = this.find("output");
     if (!this.chosen.input || !this.chosen.output) return this.attach(null, null, "none", chose);
@@ -215,11 +219,13 @@ export class MidiPorts {
     try {
       await Promise.all([input.open?.(), output.open?.()]);
     } catch {
+      if (turn !== this.turn) return;
       this.problem = "The port would not open. Another program may be using it: close it and choose the port again.";
       return this.attach(null, null, "failed", chose);
     }
+    if (turn !== this.turn) return;
     this.chosen = { input: i, output: o }; // the same port with a new id
-    this.attach(input, output, "open", chose || was !== "open"); // opened from any other state: ask the unit again
+    this.attach(input, output, "open", true); // opened from another state, or another port: ask the unit again
   }
   private attach(input: MidiInputLike | null, output: MidiOutputLike | null, link: Link, back: boolean) {
     if (input?.id !== this.input?.id) {
@@ -231,7 +237,22 @@ export class MidiPorts {
     this.output = output;
     const changed = link !== this.link || (back && link === "open");
     this.link = link;
+    if (changed) this.epoch++;
     if (changed) tellAll(this.watchers, link, back && link === "open");
+  }
+  /** The port as it is now, for a stream that must arrive whole: `lost` says why it no longer is this one connection (unplugged, also
+   *  if it came back, or chosen anew), and `send` throws then. The ordinary `port` only counts what it couldn't send. */
+  stream(): { send(m: Uint8Array): void; lost(): string | null } {
+    const epoch = this.epoch;
+    const lost = () => (this.link !== "open" || !this.output ? "The MIDI port has gone." : epoch !== this.epoch ? "The MIDI port went away for a moment." : null);
+    return {
+      lost,
+      send: (m) => {
+        const why = lost();
+        if (why) throw new Error(why);
+        this.output?.send(m);
+      },
+    };
   }
   /** What the reassembler dropped and took out, for the log's notes. */
   get counts() {

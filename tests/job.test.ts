@@ -75,7 +75,7 @@ describe("one firmware on its way", () => {
   });
   it("a fault of the page's own is taken for the worst: written, and near the end the power stays on", async () => {
     const j = make(), boom = (n: number) => async (w: Watch) => { for (let k = 1; k <= n; k++) w.progress?.(k, 10); throw new Error("oops"); };
-    await j.run(boom(0), 9);
+    await j.run(boom(3), 9);
     expect(j.state).toMatchObject({ is: "failed", written: true, why: expect.stringContaining("oops") });
     expect([j.held, j.hurt, awake.on]).toEqual([false, true, 0]);
     await j.run(boom(9), 9);
@@ -89,20 +89,109 @@ describe("one firmware on its way", () => {
     expect(j.stopping).toBe(true);
     j.stop(false);
     expect(j.stopping).toBe(false);
-    j.stop(null), j.stop(true), go();
+    j.stop(null), j.stop(true);
+    await new Promise((r) => setTimeout(r, 0));
+    go();
     await run;
     expect(j.state).toMatchObject({ is: "failed", stopped: true });
   });
-  it("one tab at a time: the second sends nothing", async () => {
+  it("a unit that answers nothing: done isn't known until it is asked", async () => {
+    const j = make({ firstWritten: Infinity, silent: true });
+    await j.run(upTo(10, { is: "done" }));
+    expect([j.state.is, j.unasked, j.hurt, make({ silent: true }).unasked]).toEqual(["done", true, false, true]);
+    expect([await j.runs(), j.unasked]).toEqual([true, false]);
+  });
+  it("a browser that keeps nothing: it is remembered as long as the page is open, also through the demo", async () => {
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null, setItem: () => { throw new Error("off"); }, removeItem: () => undefined } });
+    const j = make();
+    await j.run(upTo(5, bad(5)));
+    j.use(false);
+    expect(j.hurt).toBe(false);
+    j.use(true);
+    expect(j.hurt).toBe(true);
+  });
+  it("closed during the last part: the next page still says to leave the power on, until its owner answers", async () => {
+    const j = make();
+    void j.run(async (w) => { for (let k = 1; k <= 9; k++) w.progress?.(k, 10); return new Promise<Outcome>(() => undefined); }, 9);
+    await Promise.resolve();
+    let shown = 0;
+    const next = make({ restored: () => shown++ });
+    await next.ready;
+    expect([next.held, next.broke, shown]).toEqual([true, false, 1]);
+    next.release(false);
+    expect([next.held, next.broke]).toEqual([false, true]);
+  });
+  it("broken before the last part, or a fault before anything was sent, leaves only what is true", async () => {
+    const j = make();
+    await j.run(async () => { throw new Error("oops"); }, 9);
+    expect([j.state, j.hurt]).toEqual([expect.objectContaining({ written: false }), false]);
+  });
+
+  /** The browser's locks, for several "tabs" at once. */
+  const tabs = () => {
     let held = false;
-    const locks = { request: async (_n: string, _o: unknown, fn: (l: unknown) => Promise<unknown>) => { if (held) return fn(null); held = true; try { return await fn({}); } finally { held = false; } } };
-    const a = make({ locks }), b = make({ locks });
-    let go: () => void = () => undefined, ran = false;
-    const run = a.run(async () => (await new Promise<void>((r) => (go = r)), { is: "done" }));
+    const wait: (() => void)[] = [];
+    return {
+      query: async () => ({ held: held ? [{ name: "box:send" }] : [] }),
+      request: async (_n: string, o: { ifAvailable?: boolean }, fn: (l: unknown) => Promise<unknown>) => {
+        if (held && o.ifAvailable) return fn(null);
+        while (held) await new Promise<void>((r) => wait.push(r));
+        held = true;
+        try { return await fn({}); } finally { held = false; wait.splice(0).forEach((w) => w()); }
+      },
+    };
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 5));
+  const sending = (j: SendJob, blocks: number, keepOnFrom?: number) => {
+    let end: (o: Outcome) => void = () => undefined;
+    const run = j.run(async (w) => { for (let k = 1; k <= blocks; k++) w.progress?.(k, 10); return new Promise<Outcome>((r) => (end = r)); }, keepOnFrom);
+    return { run, end: (o: Outcome) => end(o) };
+  };
+  it("while one tab sends, another sends nothing, doesn't call it broken, and can't clear the mark", async () => {
+    const locks = tabs(), a = make({ locks }), s = sending(a, 5);
+    await settle();
+    const b = make({ locks });
+    await b.ready;
+    expect([b.elsewhere, b.hurt, b.broke]).toEqual([true, true, false]);
+    let ran = false;
     await b.run(async () => ((ran = true), { is: "done" }));
-    expect([ran, b.state]).toEqual([false, { is: "failed", confirmed: 0, written: false, stopped: false, why: BUSY_TAB }]);
-    go();
+    expect([ran, b.state]).toEqual([false, { is: "failed", confirmed: 0, written: false, stopped: false, elsewhere: true, why: BUSY_TAB }]);
+    b.reset();
+    expect([await b.runs(), store.size]).toEqual([false, 1]);
+    s.end(bad(5));
+    await s.run;
+    await settle();
+    expect([a.broke, b.elsewhere, b.broke]).toEqual([true, false, true]);
+  });
+  it("as long as the power must stay on, the other tabs wait", async () => {
+    const locks = tabs(), a = make({ locks }), s = sending(a, 9, 9);
+    await settle();
+    s.end(bad(9, { keepOn: true }));
+    await s.run;
+    const b = make({ locks });
+    await b.ready;
+    expect([a.held, b.elsewhere]).toEqual([true, true]);
+    a.release(true);
+    await settle();
+    expect([b.elsewhere, b.broke, store.size]).toEqual([false, false, 0]);
+  });
+  it("an attempt that broke in another tab since still stands when this one's ends before writing", async () => {
+    const a = make(), b = make();
+    await a.run(upTo(5, bad(5)));
+    await b.run(upTo(1, bad(1, { stopped: true })));
+    expect([b.hurt, store.size]).toEqual([true, 1]);
+  });
+  it("locks that fail: nothing is sent, and it says so; a stop asked for meanwhile counts", async () => {
+    const j = make({ locks: { request: async () => { throw new Error("not now"); } } });
+    let ran = false;
+    await j.run(async () => ((ran = true), { is: "done" }));
+    expect([ran, j.running, j.state]).toEqual([false, false, expect.objectContaining({ is: "failed", written: false, why: expect.stringContaining("Nothing was sent") })]);
+    let grant: () => void = () => undefined;
+    const slow = make({ locks: { request: async (_n, _o, fn) => (await new Promise<void>((r) => (grant = r)), fn({})) } });
+    const run = slow.run(async (w) => (w.signal?.aborted ? bad(0, { stopped: true }) : { is: "done" }));
+    slow.stop(true);
+    grant();
     await run;
-    expect(a.state.is).toBe("done");
+    expect(slow.state).toMatchObject({ stopped: true });
   });
 });

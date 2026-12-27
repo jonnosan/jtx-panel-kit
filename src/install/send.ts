@@ -104,31 +104,47 @@ export async function sendBlocks(w: Wire, given: Uint8Array, p: BlockPlan, { pro
 export interface TimedPlan {
   allowed: readonly string[];
   messages(image: Uint8Array): Uint8Array[];
-  /** ms to wait after message n before the next one: its time on the cable and what the unit needs to use it */
+  /** ms to wait after message n: its time on the cable and what the unit needs to use it. After the last one: until the unit has
+   *  surely finished writing, so that the page goes on saying that its power must stay on */
   waitMs(n: number, message: Uint8Array): number;
   /** the first message after which the unit may erase or write; Infinity: only once everything has arrived and been checked */
   firstWritten: number;
+  /** the unit writes once it has the last message: if that is where it fails, its power must stay on */
+  keepOnAtEnd?: boolean;
 }
-/** `send` hands over one message and throws if it can't. "done" says that everything went out, not that the unit took it: ask it. */
-export async function sendTimed(send: (m: Uint8Array) => void, given: Uint8Array, p: TimedPlan, { progress, signal, left }: Watch & { left?(ms: number): void } = {}): Promise<Outcome> {
+/** The way to the unit. Both must notice that a port has gone, also for a moment (`MidiPorts.stream`). */
+export interface Stream {
+  /** hands over one message, or throws */
+  send(m: Uint8Array): void;
+  /** why what was sent may not have arrived whole, or null */
+  lost(): string | null;
+}
+/** "done" says that everything went out, not that the unit took it: `SendJob` keeps that open (`silent`) until the unit answers. */
+export async function sendTimed(to: Stream, given: Uint8Array, p: TimedPlan, { progress, signal, left }: Watch & { left?(ms: number): void } = {}): Promise<Outcome> {
   const image = await checked(given, p.allowed);
   if (!image) return failed(NOT_OURS);
   const all = p.messages(image), waits = all.map((m, n) => p.waitMs(n, m));
   let ms = waits.reduce((a, b) => a + b, 0), sent = 0;
-  // the last message out may have completed the file, also when the sending itself then failed
-  const end = (why: string, stopped = false) => failed(why, { confirmed: sent, written: sent > p.firstWritten || sent === all.length, stopped });
+  // `begun`: messages of which at least a part may have gone. The last of them may have completed the file
+  const end = (why: string, begun = sent, stopped = false) => {
+    const complete = begun === all.length;
+    return failed(why, { confirmed: sent, written: begun > p.firstWritten || complete, stopped, ...(complete && p.keepOnAtEnd ? { keepOn: true } : {}) });
+  };
   for (let n = 0; n < all.length; n++) {
-    if (signal?.aborted) return end(n ? "Stopped." : "Stopped before anything was sent.", true);
+    if (signal?.aborted) return end(n ? "Stopped." : "Stopped before anything was sent.", sent, true);
+    const gone = to.lost();
+    if (gone) return end(gone);
     try {
-      send(all[n] as Uint8Array);
+      to.send(all[n] as Uint8Array);
     } catch (e) {
-      sent = n + 1; // some of it may have gone
-      return end(`The port stopped taking messages. (${(e as Error).message})`);
+      return end((e as Error).message, n + 1);
     }
     sent = n + 1;
     progress?.(sent, all.length);
-    left?.((ms -= waits[n] ?? 0));
     if (waits[n]) await sleep(waits[n] ?? 0);
+    left?.((ms -= waits[n] ?? 0));
+    const since = to.lost();
+    if (since) return end(since);
   }
   return { is: "done" };
 }
