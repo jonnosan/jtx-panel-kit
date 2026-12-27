@@ -10,15 +10,20 @@ export interface StepInfo {
   /** passed over without having been done: no tick */
   skipped?: boolean;
 }
-export function Steps({ steps, at, busy, missing, go, next, extra, children }: {
+export function Steps({ steps, at, busy, missing = "", go, next, extra, open, headId, foot, children }: {
   steps: readonly StepInfo[]; at: string; busy: boolean;
   /** why Next is shut, or "" */
-  missing: string;
-  /** back to an earlier step */
+  missing?: string;
+  /** back to an earlier step, or to any that is `open` */
   go(id: string): void;
-  next(): void;
+  next?(): void;
   /** beside Next */
   extra?: ComponentChildren;
+  /** "": this step may be gone to from here; else why not. Left out: only those before the open one */
+  open?: (id: string) => string;
+  headId?: (id: string) => string;
+  /** in place of Back and Next */
+  foot?: ComponentChildren;
   children: ComponentChildren;
 }) {
   const here = steps.findIndex((s) => s.id === at), last = here === steps.length - 1;
@@ -27,17 +32,17 @@ export function Steps({ steps, at, busy, missing, go, next, extra, children }: {
       {steps.map((s, i) => {
         const done = i < here && !s.skipped;
         return (
-          <li key={s.id} class={i === here ? "on" : done ? "done" : i < here ? "" : "later"} {...(i === here ? { "aria-current": "step" as const } : {})}>
-            <button class="head" disabled={i >= here || busy} onClick={() => go(s.id)}><b class="n">{done ? "✓" : i + 1}</b><span>{s.name}</span>{done && <small>{s.note ?? "done"}</small>}</button>
+          <li key={s.id} class={i === here ? "on" : done ? "done" : i < here ? "" : "later"} data-step={s.id} {...(i === here ? { "aria-current": "step" as const } : {})}>
+            <button class="head" {...(headId ? { id: headId(s.id) } : {})} disabled={open ? !!open(s.id) : i >= here || busy} title={open?.(s.id) || undefined} onClick={() => go(s.id)}><b class="n">{done ? "✓" : i + 1}</b><span>{s.name}</span>{done && <small>{s.note ?? "done"}</small>}</button>
             {i === here && (
               <div class="body" id="step">
                 {children}
-                <div class="row end">
+                {foot ?? <div class="row end">
                   <button id="back" disabled={here === 0 || busy} onClick={() => go(steps[here - 1]?.id ?? at)}>Back</button>
                   {!last && <button class="main" id="next" disabled={busy || !!missing} aria-describedby="missing" onClick={next}>Next</button>}
                   <span class="mute" id="missing">{!last && missing ? `First: ${missing}` : ""}</span>
                   {extra}
-                </div>
+                </div>}
               </div>
             )}
           </li>

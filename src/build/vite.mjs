@@ -13,8 +13,9 @@ import { existsSync, readFileSync } from "node:fs";
 // page itself makes.
 export const POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
-/** @param {string} here the config's own import.meta.url @param {{ policy?: string, notices?: string }} [o] */
-export function panel(here, { policy = POLICY, notices = "./THIRD-PARTY.md" } = {}) {
+/** @param {string} here the config's own import.meta.url @param {{ policy?: string, notices?: string, demoOnly?: boolean }} [o]
+ *  `demoOnly`: for the single file (single.mjs), which has the demo unit and no way to a real one: the page sees `__DEMO_ONLY__` */
+export function panel(here, { policy = POLICY, notices = "./THIRD-PARTY.md", demoOnly = false } = {}) {
   const file = (f) => new URL(f, here), read = (f) => readFileSync(file(f), "utf8");
   const version = JSON.parse(read("./package.json")).version;
   let commit = "";
@@ -25,7 +26,7 @@ export function panel(here, { policy = POLICY, notices = "./THIRD-PARTY.md" } = 
   }
   return {
     base: "./", // the same build works at the address, under /next/ and from a disk
-    define: { __VERSION__: JSON.stringify(version), __BUILD__: JSON.stringify(version + commit) },
+    define: { __VERSION__: JSON.stringify(version), __BUILD__: JSON.stringify(version + commit), __DEMO_ONLY__: JSON.stringify(demoOnly) },
     resolve: { dedupe: ["preact"] },
     plugins: [
       {
@@ -49,7 +50,7 @@ export function panel(here, { policy = POLICY, notices = "./THIRD-PARTY.md" } = 
     ],
     oxc: { jsx: { runtime: "automatic", importSource: "preact" } },
     worker: { format: "es" },
-    build: { target: "es2022", outDir: "dist", emptyOutDir: true, sourcemap: false, assetsInlineLimit: 0, modulePreload: { polyfill: false } },
+    build: { target: "es2022", outDir: demoOnly ? "dist/demo-parts" : "dist", emptyOutDir: true, sourcemap: false, assetsInlineLimit: 0, modulePreload: { polyfill: false } },
     test: { include: ["tests/**/*.test.{ts,tsx}"], environment: "node" },
   };
 }

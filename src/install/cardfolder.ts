@@ -59,7 +59,7 @@ class Spoiled extends Error {
     super(`${file} doesn't read back right`);
   }
 }
-async function write(dir: FolderLike, name: string, bytes: Uint8Array, largest: number) {
+async function write(dir: FolderLike, name: string, bytes: Uint8Array, largest: number, before: Uint8Array | null = null) {
   const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
   try {
     await w.write(new Uint8Array(bytes));
@@ -70,7 +70,7 @@ async function write(dir: FolderLike, name: string, bytes: Uint8Array, largest: 
   }
   const back = await read(dir, name, largest);
   if (!(back instanceof Uint8Array) || !same(back, bytes)) {
-    if (back instanceof Uint8Array) spoiled.push(back);
+    if (back instanceof Uint8Array && !(before && same(back, before))) spoiled.push(back); // the old file again: the card took nothing
     throw new Spoiled(name);
   }
 }
@@ -126,7 +126,7 @@ export async function putInFolder(dir: FolderLike, files: readonly [CardFile, ..
     if (!there || !same(there, live.bytes)) {
       const now = await read(dir, LIVE, largest);
       if (there ? !(now instanceof Uint8Array) || !same(now, there) : now !== null) return { is: "bad", text: `The card has changed meanwhile. Its ${LIVE} wasn't touched. Choose the card again.${done.length ? ` On the card so far: ${done.join(", ")}.` : ""}` };
-      await write(dir, LIVE, live.bytes, largest);
+      await write(dir, LIVE, live.bytes, largest, there);
     }
     done.push(LIVE);
     if (!there) await more();

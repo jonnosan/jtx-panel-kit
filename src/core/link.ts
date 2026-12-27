@@ -27,8 +27,11 @@ export interface LinkOptions {
   session(port: Port): Session;
   /** the unit is this tab's: its keys and polling begin. Returns what ends them */
   begin(session: Session): () => void;
-  /** just before it ends, while messages still go out: let go of keys, end what the unit does for the page */
+  /** just before it ends, while messages still go out in their turn: let go of keys, end what the unit does for the page */
   end?(): void;
+  /** the very last moment, with nothing waited for any more: what must still reach the unit goes out at once (`Keys.releaseAtOnce`). Only while
+   *  the unit answers */
+  last?(): void;
   /** the storage key of the ports, if not the kit's own */
   remember?: string;
   /** seconds a message to the owner stays */
@@ -56,8 +59,10 @@ export class Link {
   private ends: (() => void) | null = null;
   private letGo: (() => void) | null = null;
   private quiet: (() => void) | null = null;
+  private behind: (() => void) | null = null;
   private turn = 0;
   private ending = false;
+  private readonly id = `${Date.now()}.${Math.random()}`;
   private readonly askKey: string;
   private readonly noKey: string;
 
@@ -96,15 +101,28 @@ export class Link {
     return this.linked ? at : this.session?.status.phase === "checking" ? `${at}, asking…` : `${at} does not answer`;
   }
 
-  startDemo(unit: DemoPort) {
+  /** Why the unit can't be let go of just now: a long job runs. */
+  get holds(): string | null {
+    return this.session?.busy.holds("job") ?? null;
+  }
+  private refuse(): boolean {
+    const job = this.holds;
+    if (job) this.say(`Not now: ${job}. Wait until that has ended, or stop it first.`);
+    return !!job;
+  }
+  /** Returns whether it began: not while a long job runs on the unit that is there. */
+  startDemo(unit: DemoPort): boolean {
+    if (this.refuse()) return false;
     this.stop();
     unit.start?.();
     this.demo = unit;
     this.mode = "demo";
     this.wire(unit);
+    return true;
   }
   /** Only on the owner's click: the browser may ask for permission. Returns whether it got as far as the ports. */
   async connect(): Promise<boolean> {
+    if (this.refuse()) return false;
     const no = noMidi(), turn = ++this.turn;
     if (no) return this.say(no), false;
     let access: MidiAccessLike;
@@ -113,7 +131,7 @@ export class Link {
     } catch {
       return this.say("The browser did not allow MIDI. Allow it for this page (the icon by the address) and try again."), false;
     }
-    if (turn !== this.turn) return false; // the demo was started meanwhile, or it was clicked again
+    if (turn !== this.turn || this.refuse()) return false; // the demo was started meanwhile, or it was clicked again; or a job began
     this.stop();
     const ports = (this.ports = this.o.remember ? new MidiPorts(access, this.o.remember) : new MidiPorts(access));
     this.mode = "unit";
@@ -143,7 +161,14 @@ export class Link {
     // the demo is each tab's own
     if (this.mode === "demo") begin();
     else {
-      this.letGo = holdUnit(this.o.name, s.busy, { onHeld: begin });
+      const hold = () => (this.letGo = holdUnit(this.o.name, s.busy, { onHeld: begin }));
+      hold();
+      // another waiting tab asked for the unit: behind it in the line, though this one waited first
+      this.behind = () => {
+        this.letGo?.();
+        this.letGo = null;
+        this.offs.push(later(() => this.session === s && !this.ends && !this.letGo && hold(), 400));
+      };
       const wait = later(() => {
         if (this.session === s && !this.ends) (this.elsewhere = true), this.tell();
       }, 600);
@@ -155,14 +180,19 @@ export class Link {
   // ---- another tab
   /** Ask the tab that has the unit to let go. It is this tab's as soon as that one does. */
   takeOver() {
-    if (this.elsewhere) keep(this.askKey, `${Date.now()} ${Math.random()}`);
+    const s = this.session, none = () => this.elsewhere && this.session === s && this.say("The other tab doesn't answer. Close it, and this one goes on by itself.");
+    if (!this.elsewhere) return;
+    this.say("");
+    if (!keep(this.askKey, `${this.id} ${Date.now()} ${Math.random()}`)) return void none();
+    this.offs.push(later(() => void (this.message || none()), 3000));
   }
   private heard(e: StorageEvent) {
     if (e.key === this.askKey && e.newValue && this.mode === "unit" && this.ends) {
       const job = this.session?.busy.holds("job");
       if (job) return void keep(this.noKey, `${Date.now()} ${job}`);
       void this.disconnect().then(() => this.say(TAKEN));
-    } else if (e.key === this.noKey && e.newValue && this.elsewhere) this.say(`It didn't let go: ${e.newValue.replace(/^\d+ /, "")}. Wait until that has ended.`);
+    } else if (e.key === this.askKey && e.newValue && !e.newValue.startsWith(this.id) && this.elsewhere) this.behind?.();
+    else if (e.key === this.noKey && e.newValue && this.elsewhere) this.say(`It didn't let go: ${e.newValue.replace(/^\d+ /, "")}. Wait until that has ended.`);
   }
 
   // ---- the end
@@ -174,6 +204,7 @@ export class Link {
   stop() {
     this.turn++;
     this.finish();
+    if (this.ends && this.linked) this.o.last?.();
     this.ends?.();
     this.ends = null;
     this.ending = false;
@@ -182,7 +213,7 @@ export class Link {
     this.demo?.close();
     this.ports?.close();
     this.letGo?.(); // last: whoever waits may begin now
-    this.letGo = this.session = this.demo = this.ports = null;
+    this.letGo = this.session = this.demo = this.ports = this.behind = null;
     this.mode = "none";
     this.elsewhere = false;
     this.tell();
@@ -191,6 +222,7 @@ export class Link {
   async disconnect() {
     const s = this.session;
     this.finish();
+    s?.busy.begin("disconnecting", { polls: false }); // no control and no job begins any more; it ends with the session
     if (s && this.linked) await Promise.race([s.run(async () => 0), new Promise((r) => later(() => r(0), 1500))]).catch(() => undefined);
     if (this.session === s) this.stop();
   }

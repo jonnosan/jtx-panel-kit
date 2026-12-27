@@ -102,4 +102,61 @@ describe("the unit a page works with", () => {
     expect([a.link.mode, b.link.linked]).toEqual(["none", true]);
     b.link.stop();
   });
+  it("a running job isn't cut off by connecting again or by the demo", async () => {
+    const { midi } = box(), { link } = tab(`t${n++}`, midi), demo = { name: "demo", send: () => undefined, listen: () => () => undefined, close: () => undefined };
+    await link.connect(), await choose(link);
+    let end: () => void = () => undefined;
+    const job = link.session!.job("copying a file", () => new Promise<void>((r) => (end = r)));
+    await wait();
+    expect([await link.connect(), link.startDemo(demo), link.mode, link.message]).toEqual([false, false, "unit", expect.stringContaining("Not now: copying a file")]);
+    end();
+    await job;
+    expect([link.startDemo(demo), link.mode]).toEqual([true, "demo"]);
+    link.stop();
+  });
+  it("what must reach the unit at the end goes out at once, however it ends, and nothing new begins meanwhile", async () => {
+    for (const how of ["stop", "disconnect", "demo", "again"] as const) {
+      const { midi } = box(), out = midi.outs.get("u")!, x: { link?: Link } = {};
+      const { link } = tab(`t${n++}`, midi, { last: () => x.link!.session!.port.send(Uint8Array.of(0xf0, 9, 0xf7)) });
+      x.link = link;
+      await link.connect(), await choose(link);
+      const s = link.session!;
+      await s.run(async () => 0); // it answers
+      if (how === "stop") link.stop();
+      if (how === "demo") link.startDemo({ name: "d", send: () => undefined, listen: () => () => undefined, close: () => undefined });
+      if (how === "again") await link.connect();
+      if (how === "disconnect") {
+        const going = link.disconnect();
+        const late = await Promise.allSettled([s.job("a new one", async () => 0), s.run(async () => 0, { control: true })]);
+        expect(late.map((r) => r.status === "rejected" && (r.reason as Error).message)).toEqual(["disconnecting", "disconnecting"]);
+        await going;
+      }
+      expect(out.got.filter((m) => m.d[1] === 9).length, how).toBe(1);
+      link.stop();
+    }
+  });
+  it("of several tabs that wait, the one that asked gets it", async () => {
+    const name = `t${n++}`, { midi } = box(), a = tab(name, midi), c = tab(name, midi), b = tab(name, midi);
+    for (const t of [a, c, b]) await t.link.connect(), await choose(t.link);
+    await wait(700);
+    expect([c.link.elsewhere, b.link.elsewhere]).toEqual([true, true]);
+    b.link.takeOver();
+    await wait(600);
+    expect([a.link.mode, b.link.linked, c.link.elsewhere, c.did]).toEqual(["none", true, true, []]);
+    b.link.stop();
+    await wait(50);
+    expect(c.link.linked).toBe(true);
+    c.link.stop();
+  });
+  it("a tab that doesn't hear is said", async () => {
+    const name = `t${n++}`, { midi } = box(), a = tab(name, midi), b = tab(name, midi);
+    await a.link.connect(), await choose(a.link);
+    await b.link.connect(), await choose(b.link);
+    await wait(700);
+    tabs.clear(); // nobody hears
+    b.link.takeOver();
+    await wait(3100);
+    expect([b.link.elsewhere, b.link.message]).toEqual([true, expect.stringContaining("doesn't answer")]);
+    a.link.stop(), b.link.stop();
+  }, 10_000);
 });

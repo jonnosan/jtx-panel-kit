@@ -35,7 +35,8 @@
     "./build/vite.mjs": {
       "types": "./src/build/vite.d.mts",
       "default": "./src/build/vite.mjs"
-    }
+    },
+    "./build/single.mjs": "./src/build/single.mjs"
   },
   "files": [
     "src",

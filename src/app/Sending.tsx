@@ -3,7 +3,7 @@ import type { ComponentChildren } from "preact";
 import type { SendJob, SendState } from "../install/job.js";
 
 type Failed = Extract<SendState, { is: "failed" }>;
-export function Sending({ job, of, ready, label, send, stopMeans, none, running, done, held, failed }: {
+export function Sending({ job, of, ready, label, send, stopMeans, none, running, done, stuck, held, failed }: {
   job: SendJob;
   of: number;
   /** it can be sent now */
@@ -16,6 +16,8 @@ export function Sending({ job, of, ready, label, send, stopMeans, none, running,
   none: ComponentChildren;
   running: (confirmed: number, of: number) => string;
   done: ComponentChildren;
+  /** what to do when nothing has moved for two minutes */
+  stuck?: ComponentChildren;
   /** for units whose power must stay on after some failures: how long to wait and what to look for */
   held?: { why: ComponentChildren; well: string; else: string };
   failed: (s: Failed) => ComponentChildren;
@@ -38,6 +40,7 @@ export function Sending({ job, of, ready, label, send, stopMeans, none, running,
       <div role="status" id="send-state">
         {s.is === "none" && <p class="mute">{none}</p>}
         {s.is === "running" && <p>{running(s.confirmed, s.of)}</p>}
+        {s.is === "running" && job.stalled && stuck && <div class="warn" id="stuck"><p><b>Nothing has moved for two minutes.</b></p>{stuck}</div>}
         {s.is === "done" && <p class="good">✓ {done}</p>}
         {s.is === "failed" && job.held && (
           <div class="warn" id="keep-on"><p class="bad">{s.why}</p>{held?.why ?? <p><b>Leave the unit's power on.</b> It may still be writing. Wait five minutes, then say what it did.</p>}

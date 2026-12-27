@@ -40,13 +40,16 @@ export interface JobOptions {
   locks?: LocksLike | null;
 }
 export const BUSY_TAB = "Another tab of this page is sending a firmware. Nothing was sent from here.";
-const LOOK_MS = 1000;
+const LOOK_MS = 1000, STILL_MS = 120_000;
 const CUT_OFF = "The page was closed or loaded again while the last part was on its way.";
 
 export class SendJob {
   state: SendState = { is: "none" };
   /** the owner has asked to stop, and must say it again */
   stopping = false;
+  /** nothing has moved for two minutes: the unit or the browser may have stopped answering without a word */
+  stalled = false;
+  private still: (() => void) | null = null;
   /** another tab of this page is sending to a real unit just now */
   elsewhere = false;
   private real = true;
@@ -168,6 +171,9 @@ export class SendJob {
   }
   private set(s: SendState) {
     this.state = s;
+    this.stalled = false;
+    this.still?.();
+    this.still = this.running ? later(() => ((this.stalled = true), this.o.tell()), STILL_MS) : null;
     if (this.real && (this.running || this.held)) this.unwarn ??= warnOnLeave();
     else (this.unwarn?.(), (this.unwarn = null));
     if (!this.running && !this.held && this.letGo) {
