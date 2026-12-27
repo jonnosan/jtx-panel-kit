@@ -67,10 +67,10 @@ for (const p of panels) {
   try {
     const pack = await packOf(p), commit = pack && pinned(pack);
     if (commit) on.push(p);
-    console.log(`${pad(p.name, 14)}${pad(pack?.version ?? "", 9)}${pad(commit?.slice(0, 7) ?? "", 10)}${pack || !branch ? behind(commit) : `no branch ${branch}`}`);
+    console.log(`${pad(p.name, 18)}${pad(pack?.version ?? "", 9)}${pad(commit?.slice(0, 7) ?? "", 10)}${pack || !branch ? behind(commit) : `no branch ${branch}`}`);
   } catch (e) {
     bad++;
-    console.log(`${pad(p.name, 14)}can't be read: ${e.message.split("\n")[0]}`);
+    console.log(`${pad(p.name, 18)}can't be read: ${e.message.split("\n")[0]}`);
   }
 }
 if (test) {
@@ -84,7 +84,7 @@ if (test) {
         link(dir);
       } catch (e) {
         bad++;
-        console.log(`${pad(p.name, 14)}FAILED to begin: ${(e.stderr?.toString() || e.message).trim().split("\n").pop()}`);
+        console.log(`${pad(p.name, 18)}FAILED to begin: ${(e.stderr?.toString() || e.message).trim().split("\n").pop()}`);
         continue;
       }
       // the kit is a link here: without --preserveSymlinks its types would come twice
@@ -97,7 +97,7 @@ if (test) {
         said.push(`${what} ${ok ? "ok" : "FAILED"}${n}`);
         if (!ok) bad++, (out += text.split("\n").filter((l) => /error TS|FAIL|Error:|stopped:/.test(l)).slice(0, 12).map((l) => `    ${l.trim()}\n`).join("") || `    ${text.trim().split("\n").slice(-6).join("\n    ")}\n`);
       }
-      console.log(`${pad(p.name, 14)}${said.join(", ")}`);
+      console.log(`${pad(p.name, 18)}${said.join(", ")}`);
       if (out) process.stdout.write(out);
     }
   } finally {

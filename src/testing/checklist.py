@@ -21,7 +21,8 @@ DIR, CONFIG, VERSION = pathlib.Path(GIVEN["dir"]), GIVEN["config"], GIVEN["versi
 SHOTS = pathlib.Path(GIVEN["shots"]) if GIVEN["shots"] else None
 SIZES = {"wide": (1280, 800), "phone": (390, 780), "low": (1180, 600)}
 STEPS = {"practise": "#fw-demo", "pull": "#fw-accident", "back": "#way-off", "steps": {}, **CONFIG.get("firmware", {})}
-PORT = CONFIG.get("port", "Pretend unit")
+MARK = "no. 77"  # so that the port's name can be told from the device's
+PORT = f"{CONFIG.get('port', 'Pretend unit')} {MARK}"
 
 ROWS = {
     "C1": "three ways in: my unit, the demo unit, a unit with its original firmware",
@@ -126,7 +127,8 @@ def until(p, js, s=10.0):
 
 
 ON = "!!document.querySelector('header .dot.on')"
-text = lambda p, sel: p.locator(sel).first.inner_text() if p.locator(sel).count() else ""  # noqa: E731
+# only what can be seen: the text of a hidden element would count as said
+text = lambda p, sel: "\n".join(e.inner_text() for e in p.locator(sel).all() if e.is_visible())  # noqa: E731
 tabs_of = lambda p: p.evaluate("[...document.querySelectorAll('nav [role=tab]')].map((e) => e.id.slice(4))")  # noqa: E731
 sideways = lambda p: p.evaluate("document.documentElement.scrollWidth - innerWidth")  # noqa: E731
 
@@ -315,7 +317,7 @@ def install(p, w, pull):
                 return check("C18" if pull else "C17", False, f"{w.size}: the install {'broke off' if broke else 'went through, though the cable was pulled'}: {text(p, '#send-state')[:160]!r}")
             if broke:
                 said = text(p, "#fw-failed")
-                check("C18", re.search(r"\d", said) and p.locator("#fw-failed li").count(), f"{w.size}: how far it got, and what to do: {said[:200]!r}")
+                check("C18", re.search(r"\d", said) and p.locator("#fw-failed li:visible").count(), f"{w.size}: how far it got, and what to do: {said[:200]!r}")
                 check("C18", p.locator("#next").count() == 0 or p.locator("#next").is_disabled(), f"{w.size}: no going on after it")
                 w.shot(p, "5-broken")
                 if not check("C18", p.locator("#fw-again").is_enabled(), f"{w.size}: a button to do it again"):
@@ -421,7 +423,7 @@ def silent(browser, url):
     said = until(p, "!!document.querySelector('#trouble')", 6)
     p.wait_for_timeout(2500)
     out = sent(p)
-    check("C20", said and p.locator("#trouble li").count() >= 3 and "firmware" in text(p, "#trouble").lower(), "the likely causes, the original firmware among them")
+    check("C20", said and p.locator("#trouble li:visible").count() >= 3 and "firmware" in text(p, "#trouble").lower(), "the likely causes, the original firmware among them")
     check("C20", 1 <= len(out) <= 6 and len(set(out)) == 1, f"only the question goes out: {sorted(set(out))[:4]}, {len(out)} times")
     check("C20", p.locator("#port-output").count() and p.locator("#port-input").count(), "the ports can be changed there")
     check("C20", not p.evaluate(ON) and "not answer" in text(p, "#status"), f"the top of the page says it: {text(p, '#status')!r}")
@@ -441,7 +443,7 @@ def ports(browser, url):
         return w.context.close()
     p.wait_for_timeout(500)
     body = report_of(p, "footer") or ""
-    check("C8", PORT not in body.replace("Page:", "").split("Page")[-1] or PORT in text(p, ".wm"), "no port names in a bug report")
+    check("C8", body and MARK not in body, "no port names in a bug report")
     p.reload()
     p.wait_for_selector("#tab-start")
     tab(p, "start")

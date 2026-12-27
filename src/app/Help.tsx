@@ -63,7 +63,7 @@ export function Help({ w, claims, page, report, sources }: { w: PanelWords; clai
         {list(h.credits)}
         <li><Out to="https://preactjs.com">Preact</Out> (MIT licence) and <Out to="https://github.com/jonnosan/jtx-panel-kit">jtx-panel-kit</Out> (MIT licence) draw the page.</li>
       </ul>
-      <p>An independent project, not made, supported or endorsed by {w.maker}. {h.marks}</p>
+      <p>An independent project, not made, supported or endorsed by {w.maker.replace(/\.$/, "")}. {h.marks}</p>
       <h2 id="help-privacy">Privacy</h2>
       <p>The page sends nothing anywhere. "Report a bug" opens a form on GitHub, where you see what you send before you send it.</p>
       <p>It keeps two things in your browser: the names of the two MIDI ports you used last and, if an install broke off, that it did, until it is finished. Clearing the site's data removes both. A file you choose is read in your browser only.</p>
