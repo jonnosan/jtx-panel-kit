@@ -1,0 +1,12 @@
+{
+ "panels": [
+  { "name": "ave100", "repo": "jonnosan/ave100-midiplusplus" },
+  { "name": "dstatdsp", "repo": "jonnosan/dstatdsp" },
+  { "name": "disk0rd", "repo": "jonnosan/jtx-disk0rd" },
+  { "name": "astatdsp", "repo": "jonnosan/astatdsp" },
+  { "name": "pyram0d", "repo": "jonnosan/pyram0d" },
+  { "name": "kpand0ra", "repo": "jonnosan/kpand0ra" },
+  { "name": "sr18", "repo": "jonnosan/sr18-librarian" },
+  { "name": "vp303", "repo": "jonnosan/virtualizer-303" }
+ ]
+}

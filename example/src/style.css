@@ -1,0 +1,5 @@
+@import "jtx-panel-kit/style/base.css";
+@import "jtx-panel-kit/style/panel.css";
+/* What is the device's own: its accent colour, and the colours of its drawn front (the variables are in the kit's panel.css). */
+:root { --accent: #8ab4ff; --onaccent: #0c1a33; }
+.panel { --case: #37424f; --well: #1f262e; --print: #eef1f5; --lcd: #0c1a14; --lcdink: #8dffcf; }

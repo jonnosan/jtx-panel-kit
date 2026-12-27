@@ -1,0 +1,568 @@
+"""The list of what every panel's page must have, walked in Chrome. checklist.mjs starts it and says how; it is not run by itself.
+
+A row is `ok` when everything asked for it held at every size, `FAIL` when something didn't or when the walk never came to it, and `excused` when the
+panel's checklist.json gives a reason. It knows the ids that the kit's views use (app/Shell, Start, Steps, Sending, Strip, Trouble, LogView); a page
+with a view of its own keeps them.
+"""
+import functools
+import http.server
+import json
+import pathlib
+import re
+import sys
+import threading
+import time
+import urllib.parse
+
+from playwright.sync_api import Error, sync_playwright
+
+GIVEN = json.load(sys.stdin)
+DIR, CONFIG, VERSION = pathlib.Path(GIVEN["dir"]), GIVEN["config"], GIVEN["version"]
+SHOTS = pathlib.Path(GIVEN["shots"]) if GIVEN["shots"] else None
+SIZES = {"wide": (1280, 800), "phone": (390, 780), "low": (1180, 600)}
+STEPS = {"practise": "#fw-demo", "pull": "#fw-accident", "back": "#way-off", "steps": {}, **CONFIG.get("firmware", {})}
+PORT = CONFIG.get("port", "Pretend unit")
+
+ROWS = {
+    "C1": "three ways in: my unit, the demo unit, a unit with its original firmware",
+    "C2": "a browser without Web MIDI: said, and the demo unit first",
+    "C3": "the demo unit starts and answers",
+    "C4": "the panel on Play, and on every other tab the panel or a strip that can't be pressed",
+    "C5": "which unit and which firmware: in sight on every tab",
+    "C6": "the MIDI log: every message in words, the regular reading counted",
+    "C7": "Copy: the page's version, the firmware and the browser at the top",
+    "C8": "Report a bug: on every tab, in the log and in Help, with what we ask for filled in and no port names",
+    "C9": "the source of the firmware and of the page: on every tab, and there",
+    "C10": "Help has all its sections, credits and privacy among them",
+    "C11": "Help says what was tried on a real unit",
+    "C12": "all of it by the keyboard alone, with the focus to be seen",
+    "C13": "a skip link past the panel",
+    "C14": "nothing wrong in the console",
+    "C15": "nothing sticks out sideways: every tab, every firmware step, every size",
+    "C16": "nothing from elsewhere, and a strict content policy",
+    "C17": "the firmware steps on the pretend unit, there and back, each shut until the one before is done",
+    "C18": "a cable pulled half-way through an install: said, with what to do, and done again",
+    "C19": "while it installs: said on the other tabs, and nothing leads away from it",
+    "C20": "a unit that doesn't answer: only a question goes out, the causes, the way to the firmware",
+    "C21": "the ports are remembered; an unplugged unit is said, and found again",
+    "C22": "a second tab: says so, sends nothing, takes over",
+    "C23": "keys and notes are let go of when the page is left, and on Disconnect",
+    "C24": "a low window: the panel fits in it",
+}
+excused = CONFIG.get("excused", {})
+only = GIVEN["only"]
+found = {r: [] for r in ROWS}  # row: [(ok, what)]
+
+
+def check(row, ok, what):
+    found[row].append((bool(ok), what))
+    if not ok and row not in excused:
+        print(f"  FAIL {row}  {what}", flush=True)
+    return ok
+
+
+# ---- the browser's MIDI, USB and HID, replaced. MODE: "unit" (the page's own demo unit is behind the port) or "silent"
+FAKE = """(() => {
+  const M = window.__midi = { sent: [] }, ears = new Set(), changed = new Set(), MODE = %s, NAME = %s;
+  let unit = null, there = true;
+  const wake = () => { if (unit || MODE !== 'unit') return; unit = window.__demoUnit(); unit.listen((m) => { const data = Uint8Array.from(m); ears.forEach((f) => f({ data })); }); unit.start?.(); };
+  const hex = (m) => [...m].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const port = (id, name, type, more) => ({ id, name, type, state: 'connected', connection: 'closed', open: async () => {}, close: async () => {}, addEventListener() {}, removeEventListener() {}, ...more });
+  const inp = port('i1', NAME, 'input', { addEventListener: (_, f) => ears.add(f), removeEventListener: (_, f) => ears.delete(f) });
+  const out = port('o1', NAME, 'output', { send: (m) => { M.sent.push(hex(m)); wake(); unit?.send(Uint8Array.from(m)); } });
+  const others = [port('i2', 'Something else', 'input'), port('o2', 'Something else', 'output', { send: (m) => M.sent.push('other:' + hex(m)) })];
+  const map = (own, other) => ({ forEach: (f) => (there ? [own, other] : [other]).forEach((p) => f(p)), get: (id) => (there ? [own, other] : [other]).find((p) => p.id === id), values: () => (there ? [own, other] : [other]).values(), get size() { return there ? 2 : 1; } });
+  const access = { sysexEnabled: true, inputs: map(inp, others[0]), outputs: map(out, others[1]), addEventListener: (_, f) => changed.add(f), removeEventListener: (_, f) => changed.delete(f) };
+  M.plug = (on) => { there = on; inp.state = out.state = on ? 'connected' : 'disconnected'; changed.forEach((f) => f({})); };
+  Object.defineProperty(navigator, 'requestMIDIAccess', { configurable: true, value: async () => access });
+  for (const way of ['usb', 'hid']) if (navigator[way]) Object.defineProperty(navigator, way, { configurable: true, value: { getDevices: async () => [], requestDevice: async () => { throw new DOMException('none', 'NotFoundError'); }, addEventListener() {}, removeEventListener() {} } });
+  delete window.showSaveFilePicker;
+})()"""
+NO_MIDI = "delete Navigator.prototype.requestMIDIAccess; for (const way of ['usb', 'hid']) Object.defineProperty(navigator, way, { configurable: true, value: undefined });"
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+
+class Walk:
+    """One browser context of one size, and what is done in it."""
+
+    def __init__(self, browser, url, size, mode="silent", script=None):
+        w, h = SIZES[size]
+        self.url, self.size, self.mode = url, size, mode
+        self.context = browser.new_context(viewport={"width": w, "height": h}, accept_downloads=True)
+        self.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=url.rstrip("/"))
+        self.context.add_init_script(GIVEN["unit"])
+        self.context.add_init_script(script or FAKE % (json.dumps(mode), json.dumps(PORT)))
+        self.context.set_default_timeout(8000)
+
+    def open(self, at=""):
+        p = self.context.new_page()
+        p.on("pageerror", lambda e: check("C14", False, f"{self.size}: {e}"))
+        p.on("console", lambda m: m.type == "error" and check("C14", False, f"{self.size}: {m.text}"))
+        p.on("request", lambda r: r.url.startswith((self.url, "blob:", "data:")) or check("C16", False, f"asks for {r.url}"))
+        p.goto(self.url + at)
+        p.wait_for_selector("#tab-start")
+        return p
+
+    def shot(self, p, name):
+        if SHOTS:
+            SHOTS.mkdir(parents=True, exist_ok=True)
+            p.screenshot(path=SHOTS / f"{self.size}-{name}.png", full_page=True)
+
+
+def until(p, js, s=10.0):
+    end = time.time() + s
+    while time.time() < end:
+        try:
+            if p.evaluate(js):
+                return True
+        except Error:  # on its way to another address
+            pass
+        p.wait_for_timeout(40)
+    return False
+
+
+ON = "!!document.querySelector('header .dot.on')"
+text = lambda p, sel: p.locator(sel).first.inner_text() if p.locator(sel).count() else ""  # noqa: E731
+tabs_of = lambda p: p.evaluate("[...document.querySelectorAll('nav [role=tab]')].map((e) => e.id.slice(4))")  # noqa: E731
+sideways = lambda p: p.evaluate("document.documentElement.scrollWidth - innerWidth")  # noqa: E731
+
+
+def tab(p, name):
+    p.click(f"#tab-{name}")
+    p.wait_for_timeout(120)
+
+
+def no_dialog(p):
+    if p.locator("dialog[open]").count():
+        p.keyboard.press("Escape")
+
+
+def report_of(p, sel):
+    """The text of the issue behind a link, or None."""
+    a = p.locator(f"{sel} a[href*='/issues/new']").first
+    if not a.count() or not a.is_visible():
+        return None
+    return urllib.parse.parse_qs(urllib.parse.urlparse(a.get_attribute("href")).query).get("body", [""])[0]
+
+
+# ---- the walks
+
+def start_screen(w):
+    p, z = w.open(), w.size
+    for card, button in (("mine", "#mine"), ("demo", "#demo"), ("stock", "#card-stock button")):
+        check("C1", p.locator(f"#card-{card}").is_visible() and p.locator(button).first.is_enabled(), f"{z}: #card-{card} with a button that can be pressed")
+    policy = p.evaluate("document.querySelector('meta[http-equiv=Content-Security-Policy]')?.content ?? ''")
+    check("C16", "default-src 'none'" in policy and "connect-src 'none'" in policy, f"the policy of the page: {policy or 'none'}")
+    w.shot(p, "0-start")
+    for name in tabs_of(p):
+        tab(p, name)
+        check("C15", sideways(p) <= 0, f"{z}: {name} with no unit sticks out by {sideways(p)}")
+    p.close()
+
+
+def with_demo(w):
+    p, z = w.open(), w.size
+    p.click("#demo")
+    if not check("C3", until(p, ON), f"{z}: the demo unit answers"):
+        return p
+    p.wait_for_timeout(500)
+    names = tabs_of(p)
+    for need in ("play", "firmware", "log", "help"):
+        if need not in names and need != "play":
+            check("C4", False, f"no tab #tab-{need}: there are {names}")
+    play = "play" if "play" in names else names[1]
+    tab(p, play)
+    w.shot(p, "1-play")
+    svg = "[...document.querySelectorAll('aside.face svg')].map((e) => e.getBoundingClientRect()).filter((b) => b.width)"
+    tall = p.evaluate(f"(() => {{ const b = {svg}; return b.length ? Math.max(...b.map((x) => x.bottom)) - Math.min(...b.map((x) => x.top)) : 0 }})()")
+    check("C4", tall > 40 and p.evaluate("[...document.querySelectorAll('aside.face svg')].some((e) => !e.closest('[inert]'))"), f"{z}: the panel is on {play}")
+    if z == "low":
+        check("C24", 0 < tall <= SIZES[z][1], f"the panel is {tall:.0f} px high in a window of {SIZES[z][1]}")
+    for name in names:
+        tab(p, name)
+        check("C15", sideways(p) <= 0, f"{z}: {name} sticks out by {sideways(p)}")
+        check("C5", len(text(p, "#status")) > 4 and p.locator("#status").is_visible(), f"{z}: {name} says which unit: {text(p, '#status')!r}")
+        body = report_of(p, "footer")
+        check("C8", body is not None, f"{z}: {name}: Report a bug at the foot")
+        links = p.evaluate("[...document.querySelectorAll('footer a')].filter((a) => a.offsetWidth).map((a) => a.href)")
+        source = [x for x in links if "/tree/" in x and "github.com" in x]
+        page = [x for x in links if re.fullmatch(r"https://github\.com/[^/]+/[^/]+/?", x)]
+        check("C9", source and page, f"{z}: {name}: links to the source of firmware and page")
+        for x in source[:1]:
+            folder = urllib.parse.unquote(re.sub(r".*?/tree/[^/]+/?", "", x))
+            check("C9", (DIR / folder).is_dir(), f"the firmware's source is in the repo, in {folder}/")
+        if name != "start":
+            small = p.locator("#strip").count()
+            check("C4", p.locator("aside.face svg").count() and (name == play or not small or p.locator("#strip [inert] svg").count()), f"{z}: {name} has the panel, or a strip that can't be pressed")
+            if small and name == "log":
+                p.click("#show-panel")
+                check("C4", until(p, "!document.querySelector('#strip') && !!document.querySelector('aside.face svg')", 3), f"{z}: the strip leads to the whole panel")
+                tab(p, name)
+    return p
+
+
+def log_and_help(w, p):
+    z, play = w.size, "play" if "play" in tabs_of(p) else tabs_of(p)[1]
+    tab(p, play)
+    # something of everything: the first controls of the panel, by the keys that any control takes
+    n = p.locator("aside.face [tabindex='0']").count()
+    for i in range(min(n, 24)):
+        c = p.locator("aside.face [tabindex='0']").nth(i)
+        try:
+            c.focus()
+            p.keyboard.press("ArrowUp")
+            p.keyboard.press("Enter")
+        except Error:
+            pass
+        no_dialog(p)
+    p.wait_for_timeout(700)
+    tab(p, "log")
+    lines = p.locator(".log li").all_inner_texts()
+    check("C6", len(lines) >= 3, f"{z}: {len(lines)} lines after the panel was used")
+    check("C6", not [x for x in lines if "unknown" in x.lower()], f"{z}: messages without words: {[x for x in lines if 'unknown' in x.lower()][:3]}")
+    check("C6", re.search(r"\d", text(p, "#poll-count")), f"{z}: the regular reading is counted")
+    p.check("#polls")
+    p.wait_for_timeout(2500)
+    lines = p.locator(".log li").all_inner_texts()
+    check("C6", not [x for x in lines if "unknown" in x.lower()], f"{z}: with the regular reading, messages without words: {[x for x in lines if 'unknown' in x.lower()][:3]}")
+    p.uncheck("#polls")
+    w.shot(p, "2-log")
+    p.click("#log-copy")
+    p.wait_for_timeout(300)
+    head = "\n".join(p.evaluate("navigator.clipboard.readText()").split("\n")[:3])
+    now = re.split(r" · ", text(p, "#status"), maxsplit=1)[-1].split(",")[0]
+    check("C7", VERSION in head and "Chrome" in head and re.search(r"build|firmware|\d", head.split("\n")[0].replace(VERSION, "")), f"{z}: what is copied begins {head!r} (version {VERSION}, unit: {now})")
+    for name in ("log", "help"):
+        tab(p, name)
+        body = report_of(p, "main")
+        check("C8", body is not None, f"{z}: {name}: Report a bug in the view itself")
+        for part in ("Page:", "Firmware:", "Browser:"):
+            check("C8", body and re.search(rf"{part} \S", body) and "unknown" not in body, f"{z}: {name}: the form has {part}")
+        check("C8", body and VERSION in body, f"{z}: {name}: the form has the page's version {VERSION}")
+    w.shot(p, "3-help")
+    heads = [h.strip() for h in p.locator("main h2, main h3").all_inner_texts()]
+    for what, like in {"Start": r"^start", "Controls": r"^controls", "the device with our firmware": r"\bwith\b|differ|firmware.*(new|change)|^the ", "Firmware": r"^firmware", "Limits": r"^limits", "Nothing happens?": r"^nothing happens|trouble", "More": r"^more", "Credits": r"^credits", "Privacy": r"^privacy"}.items():
+        check("C10", any(re.search(like, h, re.I) for h in heads), f"Help has no section {what}: {heads}")
+    said = text(p, "main").lower()
+    check("C10", "licen" in said and "not made" in said and "endorsed" in said, "Help names the licences, and says that the maker has no part in it")
+    check("C11", p.locator("main table.claims tr").count() > 2, f"{z}: the table of what was tried")
+
+
+def one_step(p, w, pull):
+    """Does what the open step asks for, as an owner would who has only the page. Returns why it didn't open the next, or None."""
+    step = p.locator(".steps > li.on").get_attribute("data-step")
+    nxt = "(() => { const n = document.querySelector('#next'); return !!n && !n.disabled })()"
+    ready = lambda s=0.0: until(p, nxt, s) if s else p.evaluate(nxt)  # noqa: E731
+    shut = not ready()
+    later = p.locator(".steps > li.later .head")
+    check("C17", all(later.nth(i).is_disabled() for i in range(later.count())), f"{w.size}: {step}: the steps after it are shut")
+    check("C15", sideways(p) <= 0, f"{w.size}: firmware step {step} sticks out by {sideways(p)}")
+    w.shot(p, f"5-{step}{'-again' if not pull else ''}")
+    if pull and p.locator(STEPS["pull"]).count():
+        p.check(STEPS["pull"])
+    if p.locator("#step #send").count() or not p.locator("#next").count():
+        return False  # the caller sends, or it is the last one
+    done = set()
+    for sel in STEPS["steps"].get(step, []):
+        p.click(sel)
+        ready(6)
+    while not ready():
+        boxes = p.locator(f"#step input[type=checkbox]:not(:checked):not(:disabled):not({STEPS['pull']})")
+        radios = p.evaluate("""(() => { const names = new Set([...document.querySelectorAll('#step input[type=radio]')].map((r) => r.name)); for (const n of names) if (!document.querySelector(`#step input[name="${n}"]:checked`)) return n; return null })()""")
+        if boxes.count():
+            boxes.first.check()
+        elif radios:
+            p.locator(f"#step input[name='{radios}']").last.check()
+        else:
+            left = [b for b in p.locator("#step button.main:enabled, #step button:enabled:not(.link)").all() if (b.get_attribute("id") or b.inner_text()) not in done | {"next", "back"}]
+            if not left:
+                return f"{w.size}: step {step} doesn't open the next: {text(p, '#missing')!r}"
+            done.add(left[0].get_attribute("id") or left[0].inner_text())
+            left[0].click()
+            ready(6)
+            continue
+        p.wait_for_timeout(60)
+    return shut
+
+
+def install(p, w, pull):
+    """From the first step to the last. True if it got there."""
+    shut = 0
+    for _ in range(40):
+        got = one_step(p, w, pull)
+        if isinstance(got, str):
+            return check("C17", False, got)
+        shut += bool(got)
+        if p.locator("#step #send").count():
+            p.click("#send")
+            until(p, "!!document.querySelector('#send:disabled, #send-state .good, #fw-failed')", 5)
+            if p.locator("#send:disabled").count() and w.size != "low":
+                check("C19", p.locator("#back").is_disabled() and p.locator(STEPS["practise"]).is_disabled() and p.locator(".steps > li:first-child .head").is_disabled(), f"{w.size}: nothing on the Firmware tab leads away from it")
+                tab(p, "help")
+                still = text(p, ".notice")
+                tab(p, "firmware")
+                if p.locator("#send:disabled").count():
+                    check("C19", still, f"{w.size}: on another tab it is said: {still!r}")
+            end = "!!document.querySelector('#send-state .good, #fw-failed')"
+            if not check("C17", until(p, end, 120), f"{w.size}: the install ends"):
+                return False
+            broke = p.locator("#fw-failed").count() > 0
+            if broke != pull:
+                return check("C18" if pull else "C17", False, f"{w.size}: the install {'broke off' if broke else 'went through, though the cable was pulled'}: {text(p, '#send-state')[:160]!r}")
+            if broke:
+                said = text(p, "#fw-failed")
+                check("C18", re.search(r"\d", said) and p.locator("#fw-failed li").count(), f"{w.size}: how far it got, and what to do: {said[:200]!r}")
+                check("C18", p.locator("#next").count() == 0 or p.locator("#next").is_disabled(), f"{w.size}: no going on after it")
+                w.shot(p, "5-broken")
+                if not check("C18", p.locator("#fw-again").is_enabled(), f"{w.size}: a button to do it again"):
+                    return False
+                p.click("#fw-again")
+                pull = False
+                continue
+        if p.locator("#next").count() == 0:
+            check("C17", shut >= 2, f"{w.size}: {shut} steps waited for something")
+            if p.locator("#fw-connect:enabled").count():
+                p.click("#fw-connect")
+                check("C17", until(p, ON), f"{w.size}: afterwards the unit answers with our firmware")
+            return True
+        p.click("#next")
+        p.wait_for_timeout(120)
+    return check("C17", False, f"{w.size}: 40 steps and no end")
+
+
+def firmware(w, p):
+    tab(p, "firmware")
+    if p.locator("main a[href*='/issues/new']").count() == 0:
+        check("C8", False, "Report a bug where an install went wrong")
+    p.click(STEPS["practise"])
+    can = p.locator(STEPS["pull"]).count() > 0 or "C18" not in excused
+    if install(p, w, can and w.size != "low"):
+        check("C18", True, "done again to the end") if can and w.size != "low" else None
+        check("C17", True, f"{w.size}: put on")
+        w.shot(p, "6-done")
+        p.locator(".steps > li:first-child .head").click()
+        back = p.locator(STEPS["back"])
+        if check("C17", back.count(), f"the way back ({STEPS['back']})"):
+            back.check()
+            install(p, w, False)
+            check("C17", p.locator("#next").count() == 0, f"{w.size}: and taken off again")
+
+
+def keyboard(w):
+    p = w.open()
+    focus = "(() => { const e = document.activeElement; return e === document.body || !e ? '' : e.id || e.getAttribute('aria-label') || e.tagName })()"
+    p.keyboard.press("Tab")
+    check("C13", p.evaluate(focus) == "skip", f"the first Tab is at the skip link, not at {p.evaluate(focus)!r}")
+    p.keyboard.press("Enter")
+    check("C13", p.evaluate(focus) == "view", f"and it leads to the view, not to {p.evaluate(focus)!r}")
+    ways = []
+    for _ in range(60):
+        if p.evaluate(focus) == "demo":
+            break
+        p.keyboard.press("Tab")
+        ways.append(p.evaluate(focus))
+    if not check("C12", p.evaluate(focus) == "demo", f"the demo unit by Tab: {ways[-20:]}"):
+        return
+    p.keyboard.press("Enter")
+    check("C12", until(p, ON), "and started by Enter")
+    p.wait_for_timeout(500)
+    all_ = p.locator("aside.face [tabindex='0'], aside.face button:enabled").count()
+    p.evaluate("document.querySelector('#tab-play, nav [aria-selected=true]').focus()")
+    got = set()
+    seen = None
+    for _ in range(all_ + 12):
+        p.keyboard.press("Tab")
+        at = p.evaluate("(() => { const e = document.activeElement, a = document.querySelector('aside.face'); return a?.contains(e) ? [...a.querySelectorAll('[tabindex=\"0\"], button')].indexOf(e) : -1 })()")
+        if at < 0 and got:
+            break
+        if at >= 0:
+            got.add(at)
+            if seen is None:
+                box = p.evaluate("(() => { const b = document.activeElement.getBoundingClientRect(); return { x: b.x - 6, y: b.y - 6, width: b.width + 12, height: b.height + 12 } })()")
+                clip = {**box, "x": max(0, box["x"]), "y": max(0, box["y"])}
+                with_, _x = p.screenshot(clip=clip), p.evaluate("(window.__was = document.activeElement).blur()")
+                seen = with_ != p.screenshot(clip=clip)
+                p.evaluate("window.__was.focus()")
+    check("C12", all_ and len(got) >= all_, f"Tab reaches {len(got)} of {all_} controls of the panel")
+    check("C12", seen, "the focus can be seen on a control of the panel")
+    names = tabs_of(p)
+    p.evaluate("document.querySelector('nav [aria-selected=true]').focus()")
+    p.keyboard.press("Home")
+    p.wait_for_timeout(100)
+    for want in [*names[1:], names[0]]:
+        p.keyboard.press("ArrowRight")
+        check("C12", until(p, f"document.activeElement?.id === 'tab-{want}' && document.activeElement.ariaSelected === 'true'", 2), f"arrow keys lead to the tab {want}")
+    p.go_back()
+    check("C12", until(p, f"document.querySelector('#tab-{names[-1]}').ariaSelected === 'true'", 3), "Back goes to the tab before")
+    p.close()
+
+
+def mine(p):
+    """Connects to the pretend port as an owner would, choosing the ports if the page doesn't know them."""
+    tab(p, "start")
+    p.click("#mine")
+    p.wait_for_timeout(700)
+    if p.locator("#port-output").count() and not p.locator("#port-output").input_value():
+        p.select_option("#port-output", "o1")
+        p.select_option("#port-input", "i1")
+
+
+sent = lambda p: p.evaluate("window.__midi.sent")  # noqa: E731
+
+
+def silent(browser, url):
+    w = Walk(browser, url, "wide", "silent")
+    p = w.open()
+    mine(p)
+    said = until(p, "!!document.querySelector('#trouble')", 6)
+    p.wait_for_timeout(2500)
+    out = sent(p)
+    check("C20", said and p.locator("#trouble li").count() >= 3 and "firmware" in text(p, "#trouble").lower(), "the likely causes, the original firmware among them")
+    check("C20", 1 <= len(out) <= 6 and len(set(out)) == 1, f"only the question goes out: {sorted(set(out))[:4]}, {len(out)} times")
+    check("C20", p.locator("#port-output").count() and p.locator("#port-input").count(), "the ports can be changed there")
+    check("C20", not p.evaluate(ON) and "not answer" in text(p, "#status"), f"the top of the page says it: {text(p, '#status')!r}")
+    way = p.locator("#trouble a[href='#firmware'], #trouble button.link")
+    if check("C20", way.count(), "a way to the Firmware tab"):
+        way.first.click()
+        check("C20", until(p, "document.querySelector('#tab-firmware').ariaSelected === 'true'", 3), "and it leads there")
+    w.shot(p, "7-silent")
+    w.context.close()
+
+
+def ports(browser, url):
+    w = Walk(browser, url, "wide", "unit")
+    p = w.open()
+    mine(p)
+    if not check("C21", until(p, ON), f"the page finds the unit on a MIDI port: {text(p, '#status')!r}"):
+        return w.context.close()
+    p.wait_for_timeout(500)
+    body = report_of(p, "footer") or ""
+    check("C8", PORT not in body.replace("Page:", "").split("Page")[-1] or PORT in text(p, ".wm"), "no port names in a bug report")
+    p.reload()
+    p.wait_for_selector("#tab-start")
+    tab(p, "start")
+    p.click("#mine")
+    check("C21", until(p, ON), "after a reload the ports are known")
+    p.wait_for_timeout(300)
+    p.evaluate("window.__midi.plug(false)")
+    check("C21", until(p, f"!({ON}) && /unplugged/i.test(document.querySelector('#status').innerText)", 4), f"unplugged: {text(p, '#status')!r}")
+    p.evaluate("window.__midi.plug(true)")
+    check("C21", until(p, ON), "plugged in again, it goes on by itself")
+    # another tab
+    q = w.open()
+    q.click("#mine")
+    check("C22", until(q, "!!document.querySelector('#unit-elsewhere')", 6), "a second tab says that the unit is in use")
+    q.wait_for_timeout(400)
+    check("C22", not sent(q), f"and sends nothing: {sent(q)[:3]}")
+    if q.locator("#take-over").count():
+        q.click("#take-over")
+        check("C22", until(q, ON), "it can take the unit over")
+        check("C22", "taken" in text(p, "#message") and not p.evaluate(ON), f"and the first one says so: {text(p, '#message')!r}")
+    w.context.close()
+
+
+def letting_go(browser, url):
+    holds = CONFIG.get("hold", [])
+    if not holds:
+        check("C23", False, 'checklist.json says nothing under "hold": what can the page hold down?')
+    for h in holds:
+        for leave in ("the tab is closed", "Disconnect"):
+            w = Walk(browser, url, "wide", "unit")
+            p = w.open()
+            mine(p)
+            until(p, ON)
+            p.wait_for_timeout(700)
+            tab(p, h.get("tab", "play"))
+            p.wait_for_timeout(300)
+            what = h.get("key") or h.get("press")
+            if h.get("shift"):
+                p.keyboard.down("Shift")
+            if "key" in h:
+                p.keyboard.down(h["key"])
+            else:
+                p.locator(h["press"]).first.hover()
+                p.mouse.down()
+            down = until(p, f"window.__midi.sent.some((m) => /{h['down']}/.test(m))", 4)
+            check("C23", down, f"{what}: goes down with a message like {h['down']}: {sent(p)[-4:]}")
+            before = len(sent(p))
+            if leave == "Disconnect":
+                p.evaluate("document.querySelector('#disconnect').click()")
+                p.wait_for_timeout(1800)
+            else:
+                p.evaluate("dispatchEvent(new PageTransitionEvent('pagehide'))")
+            check("C23", down and any(re.search(h["up"], m) for m in sent(p)[before:]), f"{what}: {leave}, and it is let go of: {sent(p)[before:][-4:]}")
+            w.context.close()
+
+
+def no_midi(browser, url):
+    w = Walk(browser, url, "wide", script=NO_MIDI)
+    p = w.open()
+    first = p.evaluate("document.querySelector('.three > section')?.id")
+    check("C2", p.locator("#cant").count() and p.locator("#cant").is_visible() and first == "card-demo", f"it is said, and the first way in is {first}")
+    check("C2", p.locator("#mine").is_disabled(), "connecting is shut")
+    p.click("#demo")
+    check("C2", until(p, ON), "the demo unit works there")
+    w.context.close()
+
+
+def main():
+    for r, why in excused.items():
+        if r not in ROWS or not isinstance(why, str) or len(why) < 10:
+            sys.exit(f'checklist.json: "excused" has {r}: {why!r}. It needs a row of the list, and a reason')
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=DIR / "dist"))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/"
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="chrome", headless=True, args=["--mute-audio"])
+
+        def part(name, fn):
+            print(name, flush=True)
+            try:
+                fn()
+            except Error as e:  # an element that isn't there: the rows it was for are not checked, and fail
+                print(f"  stopped: {str(e).splitlines()[0]}", flush=True)
+                stopped.append(f"{name}: {str(e).splitlines()[0]}")
+
+        stopped = []
+        for size in SIZES:
+            w = Walk(browser, url, size)
+            part(f"{size} {SIZES[size][0]} x {SIZES[size][1]}: the start screen", lambda w=w: start_screen(w))
+            part(f"{size}: the demo unit, the log, Help", lambda w=w: log_and_help(w, with_demo(w)))
+            w.context.close()
+            w = Walk(browser, url, size)
+            part(f"{size}: the firmware steps", lambda w=w: firmware(w, w.open()))
+            w.context.close()
+        w = Walk(browser, url, "wide")
+        part("by the keyboard alone", lambda: keyboard(w))
+        part("no Web MIDI", lambda: no_midi(browser, url))
+        part("a port, and nobody answers", lambda: silent(browser, url))
+        part("the unit on a MIDI port, and a second tab", lambda: ports(browser, url))
+        part("letting go", lambda: letting_go(browser, url))
+        browser.close()
+    check("C14", True, "watched")
+    check("C16", True, "watched")
+    bad = 0
+    print()
+    for r, what in ROWS.items():
+        if only and r not in only:
+            continue
+        got = found[r]
+        wrong = [x for ok, x in got if not ok]
+        if r in excused:
+            print(f"excused  {r:4} {what}: {excused[r]}{'' if wrong or not got else ' (it holds all the same: the excuse can go)'}")
+        elif wrong or not got:
+            bad += 1
+            print(f"FAIL     {r:4} {what}" + ("" if got else ": the walk never came to it"))
+        else:
+            print(f"ok       {r:4} {what}")
+    for s in stopped:
+        print(f"stopped: {s}")
+    print("checklist: ok" if not bad and not stopped else f"checklist: {bad} of {len(ROWS)} rows FAILED" + (", and a walk stopped" if stopped else ""))
+    return 1 if bad or stopped else 0
+
+
+sys.exit(main())

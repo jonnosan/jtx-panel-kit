@@ -8,6 +8,7 @@
 // Plain JavaScript, since Node loads it from node_modules as it is.
 import { execSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 // Once loaded, the page fetches nothing. worker-src: the kit's timer worker, which keeps time in a hidden tab. blob: pictures and sounds the
 // page itself makes.
@@ -20,7 +21,10 @@ export const POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; 
  *  build fails. They are not in the single file */
 export function panel(here, { policy = POLICY, notices = "./THIRD-PARTY.md", demoOnly = false, files = {} } = {}) {
   const file = (f) => new URL(f, here), read = (f) => readFileSync(file(f), "utf8");
-  const version = JSON.parse(read("./package.json")).version;
+  // its own, or that of a folder above it: a page that is part of a bigger repo has none
+  let pack = file("./package.json");
+  while (!existsSync(pack) && new URL("../package.json", pack).href !== pack.href) pack = new URL("../package.json", pack);
+  const version = JSON.parse(readFileSync(pack, "utf8")).version;
   const statics = () => demoOnly ? new Map() : new Map(Object.entries(files).flatMap(([to, from]) => found(file, to, from)));
   let commit = "";
   try {
@@ -32,6 +36,8 @@ export function panel(here, { policy = POLICY, notices = "./THIRD-PARTY.md", dem
     base: "./", // the same build works at the address, under /next/ and from a disk
     define: { __VERSION__: JSON.stringify(version), __BUILD__: JSON.stringify(version + commit), __DEMO_ONLY__: JSON.stringify(demoOnly) },
     resolve: { dedupe: ["preact"] },
+    // while a page is worked on together with the kit, node_modules/jtx-panel-kit may be a link to a folder outside the page's
+    server: { fs: { allow: [fileURLToPath(file(".")), fileURLToPath(new URL("../..", import.meta.url))] } },
     plugins: [
       {
         name: "panel-policy",

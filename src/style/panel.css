@@ -1,0 +1,28 @@
+/* What app/panel's page needs beside base.css, and a plain look for a drawn panel (view/Panel) and the keyboard, to begin with. The device's own colours: set the variables on .panel, or write rules
+   of your own after this file. */
+.panel { --case: #2f3136; --well: #1d1f23; --print: #e9e6de; --cap: #44474f; --capline: #14151a; --keycap: #d9d6ce; --keyprint: #23252a; --lcd: #0c1a14; --lcdink: #8dffcf; --held: var(--accent); }
+.panel .shape.body { fill: var(--case); stroke: #4a4d55; stroke-width: 2; } .panel :is(.band, .well) { fill: var(--well); } .panel .outline { fill: none; stroke: #6d7078; stroke-width: 2; } .panel .lamp { fill: #4a1c1c; }
+.panel .t { fill: var(--print); font-weight: 600; letter-spacing: .3px; } .panel .heavy { font-weight: 800; letter-spacing: .8px; } .panel .small { fill: #b9b6ae; }
+.panel .hit { fill: transparent; }
+.panel .knob { cursor: ns-resize; } .panel .ring { fill: none; stroke: #5d5f66; stroke-width: 12; } .panel :is(.knob, .encoder) .cap { fill: var(--cap); stroke: var(--capline); stroke-width: 2; } .panel .pointer { fill: #f4f1e9; } .panel :is(.dot, .mark) { fill: #8d8f96; }
+.panel .slot { fill: var(--well); } .panel .thumb { fill: #f7f5ef; stroke: var(--well); stroke-width: 2; }
+.panel .key .cap { fill: var(--keycap); stroke: var(--capline); stroke-width: 2; } .panel .key :is(.keytext, .arrow, .keyname) { fill: var(--keyprint); } .panel .key .keysub, .panel .keycorner { fill: #5b5d64; }
+.panel .button.ring { stroke: none; } .panel .button .cap { fill: var(--keycap); } .panel .hole { fill: var(--well); }
+.panel .pad .cap { fill: var(--cap); stroke: var(--capline); stroke-width: 2; } .panel .key.pad .keytext { fill: var(--print); } .panel .rule { stroke: #8d8f96; stroke-width: 3; fill: none; }
+.panel .key:is(.down, .latched) .cap { fill: var(--held); } .panel .key .latch { fill: none; stroke: var(--held); stroke-width: 5; } .panel .key.down .glow { opacity: .4; }
+.panel .key.refused { cursor: not-allowed; } .panel .key.refused .cap { fill: #77797f; } .panel .key.refused .bar { stroke: #b3261e; stroke-width: 4; }
+.panel .wheel .ring { fill: var(--well); stroke: none; } .panel .wheel .cap { fill: var(--cap); stroke: var(--capline); stroke-width: 3; } .panel .grip { fill: #6d6f76; } .panel .dimple { fill: #2a2b30; }
+.panel .touch .cap { fill: var(--well); stroke: #6d7078; stroke-width: 2; } .panel .touch { color: #5d5f66; } .panel .spot { fill: var(--held); }
+.panel .fixed .cap { fill: #f4f1e9; stroke: #55565b; stroke-width: 7; stroke-dasharray: 9 4; } .panel .arc { fill: none; stroke: #a9a69d; stroke-width: 4; } .panel .fixed .pointer { fill: #3c3d42; }
+.panel .lcd { fill: var(--lcd); stroke: #000; stroke-width: 4; } .panel .lcdtext { fill: var(--lcdink); font-family: var(--mono); font-weight: 600; }
+.panel .control:focus-visible :is(.cap, .slot) { stroke: var(--accent); stroke-width: 8; }
+.panel.unlinked :is(.lcd, .fixed) { opacity: .6; }
+.reading { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 20px; margin: 12px auto 4px; font-size: 21px; font-weight: 700; max-width: none; } .reading span { font-weight: 500; }
+.keyboard { display: flex; height: 150px; margin: 14px 0; touch-action: none; user-select: none; -webkit-user-select: none; } .keyboard.idle { opacity: .45; }
+.slotkey { position: relative; flex: 1; } .keyboard button { padding: 0 0 6px; display: flex; align-items: end; justify-content: center; font-size: 13px; min-height: 0; touch-action: none; }
+.keyboard .white { width: 100%; height: 100%; background: #efece4; color: #55565b; border-color: #17181b; border-radius: 0 0 6px 6px; }
+.keyboard .black { position: absolute; z-index: 1; right: -31%; top: 0; width: 62%; height: 60%; background: #26272b; color: #aaa79f; border-color: #17181b; border-radius: 0 0 5px 5px; }
+.keyboard button[aria-pressed="true"] { background: var(--accent); color: var(--onaccent); }
+@media (max-width: 520px) { .keyboard { height: 130px; } .slotkey:nth-child(n+9) { display: none; } .keyboard .slotkey:nth-child(8) .black { display: none; } .keyboard span { display: none; } }
+table + p, .caption + .card { margin-top: 12px; }
+.picture { opacity: .9; } @media (max-width: 760px) { .picture { display: none; } }

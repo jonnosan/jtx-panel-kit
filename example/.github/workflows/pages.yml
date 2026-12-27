@@ -1,0 +1,20 @@
+# Tests, builds and publishes the page: main at its address, a branch `next` at /next/. The work is the kit's (.github/workflows/panel.yml there), at the
+# commit that this page is pinned to.
+name: pages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  panel:
+    uses: jonnosan/jtx-panel-kit/.github/workflows/panel.yml@KIT_COMMIT
+    permissions:
+      contents: read
+      pages: write
+      id-token: write

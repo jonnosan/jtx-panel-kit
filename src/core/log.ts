@@ -40,8 +40,8 @@ export class Log {
   private listeners = new Set<() => void>();
   constructor(private readonly describe: Describe, readonly maxBytes = 12_000) {}
 
-  add(dir: Direction, m: Uint8Array) {
-    const d = this.describe(dir, m);
+  /** @param d what it means, for what doesn't come over the MIDI port (a firmware on its way over USB) */
+  add(dir: Direction, m: Uint8Array, d: Meaning = this.describe(dir, m)) {
     if (d.poll) this.pollCount++;
     if (d.poll && !this.all) return;
     const last = this.entries[this.entries.length - 1];

@@ -7,13 +7,13 @@
   "author": "Jonno Downes",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "dev:sr18": "APP=sr18 vite",
-    "build": "APP=ave100 vite build && APP=sr18 vite build",
-    "build:parts": "vite build tests/parts --config tests/parts/vite.config.ts",
+    "dev": "vite example --config example/vite.config.ts",
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p example",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p .",
-    "single": "APP=ave100 vite build && node tools/single.mjs"
+    "build": "vite build example --config example/vite.config.ts",
+    "walk": "npm run build && node src/testing/checklist.mjs example",
+    "parts": "vite build tests/parts --config tests/parts/vite.config.ts && uv run --no-project --with playwright==1.66.1 python tests/parts.py",
+    "fleet": "node tools/fleet.mjs"
   },
   "dependencies": {
     "preact": "11.2.0"
@@ -37,7 +37,11 @@
       "types": "./src/build/vite.d.mts",
       "default": "./src/build/vite.mjs"
     },
-    "./build/single.mjs": "./src/build/single.mjs"
+    "./build/single.mjs": "./src/build/single.mjs",
+    "./build/recipe.mjs": {
+      "types": "./src/build/recipe.d.mts",
+      "default": "./src/build/recipe.mjs"
+    }
   },
   "files": [
     "src",

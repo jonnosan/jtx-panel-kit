@@ -1,0 +1,9 @@
+{
+ "build": 2,
+ "version": "1.0+",
+ "changes": [
+  { "at": 4096, "what": "the version on the display", "hex": "312e302b" },
+  { "at": 8192, "what": "the jump to our part, when a SysEx has arrived", "hex": "e0074ae1" }
+ ],
+ "added": 1024
+}

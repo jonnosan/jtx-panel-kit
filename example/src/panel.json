@@ -1,0 +1,26 @@
+{
+ "device": "Example Box",
+ "view": [0, 0, 1040, 600],
+ "shapes": [
+  {"x": 6, "y": 6, "w": 1028, "h": 588, "r": 26, "look": "body"},
+  {"x": 28, "y": 352, "w": 984, "h": 192, "r": 16, "look": "well"}
+ ],
+ "texts": [
+  {"x": 52, "y": 302, "text": "EXAMPLE BOX", "size": 30, "anchor": "start"},
+  {"x": 988, "y": 302, "text": "four voices, no purpose", "size": 20, "anchor": "end"}
+ ],
+ "controls": [
+  {"kind": "screen", "id": "screen", "label": "Display", "x": 52, "y": 62, "w": 420, "h": 176, "rows": 2, "cols": 16},
+  {"kind": "knob", "id": "tone", "label": "TONE", "x": 568, "y": 134, "r": 58, "cc": 20, "state": 2},
+  {"kind": "knob", "id": "drive", "label": "DRIVE", "x": 696, "y": 134, "r": 58, "cc": 21, "state": 3},
+  {"kind": "knob", "id": "echo", "label": "ECHO", "x": 824, "y": 134, "r": 58, "cc": 22, "state": 4},
+  {"kind": "knob", "id": "level", "label": "LEVEL", "x": 952, "y": 134, "r": 58, "cc": 23, "state": 5},
+  {"kind": "key", "id": "mode", "code": 1, "label": "MODE", "x": 112, "y": 448, "w": 138, "h": 104, "labelSize": 28},
+  {"kind": "key", "id": "shift", "code": 2, "label": "SHIFT", "x": 275, "y": 448, "w": 138, "h": 104, "labelSize": 28, "lamp": "shift", "lampColor": "#ffd24a"},
+  {"kind": "key", "id": "minus", "code": 3, "label": "−", "x": 438, "y": 448, "w": 138, "h": 104, "labelSize": 28, "name": "Minus"},
+  {"kind": "key", "id": "plus", "code": 4, "label": "+", "x": 601, "y": 448, "w": 138, "h": 104, "labelSize": 28, "name": "Plus"},
+  {"kind": "key", "id": "play", "code": 5, "label": "PLAY", "x": 764, "y": 448, "w": 138, "h": 104, "labelSize": 28, "lamp": "play", "lampColor": "#ff5a4a"},
+  {"kind": "key", "id": "erase", "code": 6, "label": "ERASE", "x": 927, "y": 448, "w": 138, "h": 104, "labelSize": 28}
+ ],
+ "rules": {"refused": {"6": "it wipes every sound in the unit, and there is no way back"}, "latchable": [2], "holdMs": 30000}
+}

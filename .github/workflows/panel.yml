@@ -1,0 +1,92 @@
+# Tests, builds and publishes a panel, for every panel's own workflow to call at a fixed commit:
+#
+#     jobs:
+#       panel:
+#         uses: jonnosan/jtx-panel-kit/.github/workflows/panel.yml@COMMIT
+#         permissions: { contents: read, pages: write, id-token: write }
+#
+# main is served at the page's address, and the branch `next`, if there is one, at /next/ beside it. The live page is main's alone: whatever goes wrong
+# in `next` (it doesn't build, its tests fail, it hangs), main is published as it is, without /next/. A push to `next` publishes nothing by itself:
+# start the caller by hand on main (gh workflow run pages.yml). A pull request is built and tested, and never published.
+name: panel
+
+on:
+  workflow_call:
+    inputs:
+      node:
+        type: number
+        default: 24
+      walk:
+        description: also go through the built page in Chrome (checklist.json). What fails there stops the publishing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - if: inputs.walk
+        run: |
+          python3 -m venv --system-site-packages "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install --quiet playwright==1.66.1
+          PATH="$RUNNER_TEMP/py/bin:$PATH" node node_modules/jtx-panel-kit/src/testing/checklist.mjs
+      # What is published is put aside first, so that nothing `next` does can reach it
+      - run: |
+          test -s dist/index.html
+          rm -rf dist/next
+          cp -R dist "$RUNNER_TEMP/site"
+      - id: next
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          git fetch --depth=1 origin next || { echo "no branch next"; exit 0; }
+          git worktree add "$RUNNER_TEMP/next" FETCH_HEAD
+          cd "$RUNNER_TEMP/next"
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+          test -s dist/index.html
+          rm -rf dist/next dist/CNAME
+          mv dist "$RUNNER_TEMP/next-built"
+          echo "built=yes" >> "$GITHUB_OUTPUT"
+      - if: steps.next.outputs.built == 'yes'
+        run: cp -R "$RUNNER_TEMP/next-built" "$RUNNER_TEMP/site/next"
+      - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # one at a time, and one that has begun is not cut off
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

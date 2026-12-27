@@ -1,0 +1,15 @@
+node_modules/
+dist/
+shots/
+__pycache__/
+.DS_Store
+# never commit the maker's files, a finished image or a dump of a unit
+*.bin
+*.rom
+*.hex
+*.dfu
+*.mr
+*.zip
+*.exe
+*.dmg
+*.pcap

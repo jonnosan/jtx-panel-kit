@@ -107,6 +107,45 @@ with sync_playwright() as pw:
     settle()
     check("let go of although the control went away meanwhile", (p.locator("#knob").count(), said().endswith("held, let go")), (0, True))
 
+    print("every kind of control on a drawn panel")
+    acted = lambda: p.inner_text("#acted").split(", ")[-4:]
+
+    def middle(sel):
+        b = p.locator(sel).bounding_box()
+        return b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+
+    for sel, keys, want in ((".wheel", ["ArrowUp", "PageDown"], ["wheel turn 1", "wheel turn -5"]), (".encoder", ["ArrowDown", "Enter"], ["encoder turn -1", "encoder down", "encoder up"]), (".switch", ["ArrowRight", "ArrowRight"], ["switch set 1", "switch set 2"]),
+                            (".control.pad", ["Space"], ["pad down", "pad up"]), (".touch", ["ArrowUp"], ["touch slide 64 65", "touch lift"]), (".button.key", ["Enter"], ["letter press"])):
+        p.locator(f".panel {sel}").focus()
+        for k in keys:
+            p.keyboard.press(k)
+        check(f"{sel} by the keyboard", acted()[-len(want):], want)
+    x, y = middle(".panel .encoder .ring")
+    p.mouse.move(x, y)
+    p.mouse.down()
+    p.mouse.move(x + 25, y)
+    p.mouse.up()
+    check("an endless knob dragged is turned, and not pressed", acted()[-1], "encoder turn 2")
+    p.mouse.click(x, y)
+    check("and pressed by a click", acted()[-1], "encoder press")
+    x, y = middle(".panel .wheel .ring")
+    p.mouse.move(x, y - 50)
+    p.mouse.down()
+    for dx, dy in ((20, -46), (36, -36), (46, -20), (50, 0)):
+        p.mouse.move(x + dx, y + dy)
+    p.mouse.up()
+    check("a wheel dragged round a quarter", sum(int(t.split()[-1]) for t in p.inner_text("#acted").split(", ") if t.startswith("wheel turn 1") or t == "wheel turn 2") in (3, 4), True)
+    x, y = middle(".panel .button.ring .cap")
+    p.mouse.dblclick(x, y)
+    check("two quick clicks", acted()[-2:], ["ring press", "ring double"])
+    p.mouse.down()
+    p.wait_for_timeout(950)
+    p.mouse.up()
+    check("and one held", acted()[-1], "ring long")
+    check("a pixel screen draws its picture", p.locator(".panel .pixels path").count() > 0, True)
+    p.locator("#acted").evaluate("e => e.previousElementSibling.scrollIntoView()")
+    p.screenshot(path=str(SHOTS / "parts-kinds.png"))
+
     print("the build")
     check("a file at its address", p.request.get(SITE.replace("index.html", "files/one.txt")).text(), "a file with an address of its own\n")
     check("the content policy is in", "default-src 'none'" in p.request.get(SITE).text(), True)

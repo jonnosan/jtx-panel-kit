@@ -1,0 +1,177 @@
+/** What the template brought into the kit, and its tools. The page itself is the example's: example/tests, and `npm run walk`. */
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { makeRecipe } from "../src/build/recipe.mjs";
+import { Hands } from "../src/core/hands.js";
+import { HeldNotes } from "../src/core/notes.js";
+import { sha256 } from "../src/files/bytes.js";
+import { Installer, type Images, type Route } from "../src/install/installer.js";
+import { build } from "../src/install/recipe.js";
+import type { Outcome, Watch } from "../src/install/send.js";
+
+describe("what a hand has set", () => {
+  it("stays until a reading that began after it went out", () => {
+    const h = new Hands<string>(), before = h.reading();
+    h.set("a", 5);
+    h.read(before);
+    expect(h.get("a")).toBe(5);
+    const during = h.reading();
+    h.sent("a", 5);
+    h.read(during);
+    expect(h.get("a")).toBe(5);
+    expect(h.read(h.reading())).toBe(true);
+    expect(h.get("a")).toBeUndefined();
+  });
+  it("a newer value isn't let go of by the older one's", () => {
+    const h = new Hands<string>();
+    h.set("a", 5), h.set("a", 6), h.sent("a", 5);
+    h.read(h.reading());
+    expect(h.get("a")).toBe(6);
+  });
+});
+it("a held note ends once, on the channel it began on", () => {
+  const out: number[][] = [];
+  let ch = 3;
+  const n = new HeldNotes((m) => out.push([...m]), () => ch);
+  n.down(60), n.down(60);
+  ch = 5;
+  n.down(62), n.up(61), n.letGo(), n.letGo();
+  expect(out).toEqual([[0x92, 60, 100], [0x94, 62, 100], [0x82, 60, 0], [0x84, 62, 0]]);
+});
+
+describe("a recipe from two files", () => {
+  const maker = Uint8Array.from({ length: 4000 }, (_, i) => (i * i * 31 + (i >> 3)) & 255);
+  it("makes ours from the maker's, with only our bytes in it", async () => {
+    const ours = new Uint8Array(4100).fill(0x42);
+    ours.set(maker), ours.set([1, 2, 3, 4], 100), ours.set([9], 3999);
+    const r = makeRecipe(maker, ours, "1.0");
+    expect(await build(maker, r, { length: 4000, keep: [[200, 300]] })).toEqual(ours);
+    expect(JSON.stringify(r).length).toBeLessThan(1500);
+  });
+  it("stops at the maker's own code in another place", () => {
+    const ours = new Uint8Array(4100);
+    ours.set(maker), ours.set(maker.subarray(500, 600), 4000);
+    expect(() => makeRecipe(maker, ours, "1.0")).toThrow("the maker's own");
+  });
+});
+
+describe("the installer's order", () => {
+  const image = async (b: number) => { const bytes = new Uint8Array(4).fill(b); return { bytes, sum: await sha256(bytes) }; };
+  const images = async (): Promise<Images> => ({ on: await image(1), off: await image(2) });
+  type Made = Partial<Route<string>> & { end?: (w: Watch) => Promise<Outcome> };
+  function make({ end = async () => ({ is: "done" }) as const, ...more }: Made = {}) {
+    const sent: string[] = [];
+    let gone: () => void = () => undefined;
+    const f = new Installer<string>({
+      name: `t${Math.random()}`, blocks: () => 4, firstWritten: 0, mostBytes: 10, images, pretendImages: images, cant: () => null,
+      open: async () => "real", pretend: () => "pretend", greet: async () => null, close: () => undefined, again: "Again.", whenGone: (told) => (gone = told),
+      send: async (u, i, w) => (sent.push(`${u} ${i.bytes[0]}`), end(w)), ...more,
+    });
+    return { f, sent, gone: () => gone() };
+  }
+  const file = new Blob([new Uint8Array(4)]);
+  const to = async (f: Installer<string>, x: Blob | null) => { f.next(), f.walk.tick("risk", true), f.next(), f.walk.tick("own", true), f.next(); await f.choose(x); f.next(); await f.find(); f.next(); };
+  const broken = async ({ progress }: Watch): Promise<Outcome> => (progress?.(1, 4), { is: "failed", confirmed: 1, written: true, stopped: false, why: "gone" });
+
+  it("the pretend files never meet a real unit, nor a real file the pretend one", async () => {
+    const { f, sent } = make();
+    await f.job.ready;
+    await to(f, null); // on a real unit, without a file
+    expect([f.images, f.walk.at]).toEqual([null, "file"]);
+    await f.send();
+    f.begin("on", true);
+    await to(f, null);
+    expect(f.found).toBe(true);
+    f.begin("on", false); // and what was made for it is gone with it
+    expect([f.images, f.found]).toEqual([null, false]);
+    expect(sent).toEqual([]);
+  });
+  it("after an install that broke off a real unit is spoken to only when it has been seen to go", async () => {
+    let asked = 0;
+    const { f, gone } = make({ end: broken, greet: async () => (asked++, null) });
+    await f.job.ready;
+    await to(f, file);
+    expect(f.walk.at).toBe("send");
+    await f.send();
+    expect([f.job.state.is, f.mustGo, f.job.hurt]).toEqual(["failed", true, true]);
+    f.again();
+    await f.find();
+    expect([asked, f.said?.bad]).toEqual([1, true]);
+    gone();
+    await f.find();
+    expect([asked, f.found]).toEqual([2, true]);
+  });
+  it("only one job, and only the way that was chosen", async () => {
+    const { f, sent } = make();
+    await f.job.ready;
+    f.begin("off");
+    await to(f, file);
+    await Promise.all([f.send(), f.send()]);
+    await f.send();
+    expect(sent).toEqual(["real 2"]);
+  });
+  it("a unit that says it is another one is let go of", async () => {
+    const closed: string[] = [], { f, sent } = make({ greet: async () => "Another device.", close: (u) => closed.push(u) });
+    await f.job.ready;
+    await to(f, file);
+    await f.send();
+    await f.find();
+    closed.pop();
+    expect([closed, sent, f.found, f.said?.text]).toEqual([["real"], [], false, "Another device. Nothing was changed. Again."]);
+  });
+  it("a file that is far too big isn't read", async () => {
+    const { f } = make();
+    await f.job.ready;
+    f.next(), f.walk.tick("risk", true), f.next(), f.walk.tick("own", true), f.next();
+    await f.choose(new Blob([new Uint8Array(11)]));
+    expect([f.images, f.said?.bad]).toEqual([null, true]);
+  });
+  it("a step of the device's own waits for what it says", async () => {
+    let saved = false;
+    const { f } = make({ more: [{ before: "file", step: { id: "backup" }, lacks: () => (saved ? [] : ["save your sounds"]) }] });
+    await f.job.ready;
+    f.next(), f.walk.tick("risk", true), f.next(), f.walk.tick("own", true), f.next();
+    expect([f.walk.at, f.walk.missing("backup")]).toEqual(["backup", ["save your sounds"]]);
+    f.next();
+    expect(f.walk.at).toBe("backup");
+    saved = true;
+    f.next();
+    expect(f.walk.at).toBe("file");
+  });
+});
+
+describe("a new panel", () => {
+  const tool = (...a: string[]) => spawnSync(process.execPath, ["tools/new-panel.mjs", ...a], { encoding: "utf8" });
+  const files = (d: string): string[] => readdirSync(d).flatMap((f) => (f === ".git" ? [] : statSync(join(d, f)).isDirectory() ? files(join(d, f)) : [join(d, f)]));
+  it("has its own names everywhere, and the kit pinned over https at one commit", () => {
+    const dir = join(mkdtempSync(join(tmpdir(), "new-")), "abc1"), r = tool("abc1", "Zed 9+", "--dir", dir, "--accent", "#FFCC00", "--maker", "Zed Co.");
+    expect(r.stderr).toBe("");
+    const commit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(), read = (f: string) => readFileSync(join(dir, f), "utf8");
+    const all = files(dir).map((f) => readFileSync(f, "utf8")).join("\n");
+    expect(all).not.toMatch(/Example Box|Example Instruments|example-panel|KIT_COMMIT|git\+ssh|\/Users\/|#8ab4ff/i);
+    expect(read("public/CNAME")).toBe("abc1.jamtronix.com\n");
+    const pack = JSON.parse(read("package.json")), lock = JSON.parse(read("package-lock.json"));
+    expect(pack.dependencies["jtx-panel-kit"]).toBe(`git+https://github.com/jonnosan/jtx-panel-kit.git#${commit}`);
+    expect(lock.packages["node_modules/jtx-panel-kit"].resolved).toBe(pack.dependencies["jtx-panel-kit"]);
+    expect(read(".github/workflows/pages.yml")).toContain(`panel.yml@${commit}`);
+    expect(read("src/style.css")).toContain("--accent: #ffcc00; --onaccent: #0b0f16");
+    expect(["LICENSE", "README.md", "INSTALL.md", "THIRD-PARTY.md", ".gitignore", "firmware/README.md", "checklist.json", ".git"].filter((f) => !existsSync(join(dir, f)))).toEqual([]);
+    // the pin is raised in all three
+    const other = execFileSync("git", ["rev-parse", "HEAD~1"], { encoding: "utf8" }).trim();
+    execFileSync(process.execPath, ["tools/fleet.mjs", "--pin", other, dir]);
+    for (const f of ["package.json", "package-lock.json", ".github/workflows/pages.yml"]) expect(read(f).includes(other) && !read(f).includes(commit), f).toBe(true);
+  });
+  it("refuses a folder that is there, and names that would break the files", () => {
+    const dir = mkdtempSync(join(tmpdir(), "new-"));
+    mkdirSync(join(dir, "x1"));
+    for (const [a, why] of [[["x1", "X", "--dir", join(dir, "x1")], "is there already"], [["X y", "X"], "can't be a name"], [["x2", 'X"y', "--dir", join(dir, "x2")], "would break"], [["x2", "X", "--accent", "red", "--dir", join(dir, "x2")], "six hex digits"], [["x2"], "usage"]] as const) {
+      const r = tool(...a);
+      expect([r.status, r.stderr], a.join(" ")).toEqual([2, expect.stringContaining(why)]);
+    }
+    expect(readdirSync(dir)).toEqual(["x1"]);
+    expect(readdirSync(join(dir, "x1"))).toEqual([]);
+  });
+});
