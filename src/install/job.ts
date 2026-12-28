@@ -107,12 +107,13 @@ export class SendJob {
     if (k === "written" || k === "last" || k === "sent") return k;
     return k !== null ? "written" : this.stored ? null : this.memory;
   }
+  private set realMark(m: Mark | null) {
+    this.memory = m;
+    this.stored = keep(this.key, m);
+  }
   private set mark(m: Mark | null) {
     if (!this.real) this.demo = m;
-    else {
-      this.memory = m;
-      this.stored = keep(this.key, m);
-    }
+    else this.realMark = m;
   }
   /** An attempt may have left the unit half-written (this one or an earlier one, in any tab). */
   get hurt() {
@@ -145,6 +146,10 @@ export class SendJob {
   /** The same, and it is over: the page may say that the unit won't start, and offer to bring it back. */
   get broke() {
     return this.mark === "written" && !this.held && !this.running && (!this.real || (this.looked && !this.elsewhere));
+  }
+  /** An install on the real unit broke off, and no tab is writing to it just now: also while this one is on the demo unit. */
+  get realBroke() {
+    return this.realMark === "written" && this.looked && !this.elsewhere && !(this.real && (this.running || this.held));
   }
   /** While this tab is on the demo unit: a real unit was left in the last part of an install, so its power must stay on. `use(true)` shows it (`held`) */
   get warns() {
@@ -304,18 +309,22 @@ export class SendJob {
     this.o.tell();
   }
   /** The unit has answered in normal use, or its owner says that it starts: whatever broke off before has been put right. Never while a
-   *  tab is sending. Returns whether nothing is remembered any more. */
-  async runs(): Promise<boolean> {
+   *  tab is sending. Returns whether nothing is remembered any more. `real`: said of the real unit, whatever this tab is on. */
+  async runs(real = this.real): Promise<boolean> {
     if (this.running || this.held) return false;
-    if (this.mark === null && !(this.real && this.begun)) return true;
-    if (this.real) {
+    const mark = () => (real ? this.realMark : this.demo);
+    if (mark() === null && !(real && this.begun)) return true;
+    if (real) {
       const free = await this.take().catch(() => null);
       if (!free) return (void this.look(), false);
-      if (!this.running && !this.held) (this.mark = null), (this.begun = false);
+      if (!this.running && !this.held) {
+        this.realMark = null;
+        if (this.o.parts) (this.partMemory = false), (this.partStored = keep(this.partKey, null));
+      }
       free();
-    } else this.mark = null;
+    } else this.demo = null;
     this.o.tell();
-    return this.mark === null;
+    return mark() === null;
   }
   /** Its owner says what the unit showed in the end; "starts": it is in normal use already. */
   release(well: boolean | "starts") {

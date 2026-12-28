@@ -9,11 +9,11 @@ import { BugReport, type Sources } from "../view/Links.js";
 
 const Out = ({ to, children }: { to: string; children: ComponentChildren }) => <a href={to} target="_blank" rel="noopener noreferrer">{children}</a>;
 
-/** The likely causes of no answer, most likely first: the device's own, then those every unit has. */
+/** The likely causes of no answer, most likely first: the device's own, then those every unit has. A stock unit is one of them only where it says nothing. */
 export function causesOf(w: PanelWords): ComponentChildren[] {
   return [
     ...(w.causes ?? []),
-    <><b>Still its original firmware?</b> Then it never answers this page: <a href="#firmware">put ours on</a> first.</>,
+    ...(w.originalAnswers ? [] : [<><b>Still its original firmware?</b> Then it never answers this page: <a href="#firmware">put ours on</a> first.</>]),
     <><b>The wrong port?</b> Choose the {w.by === "usb" ? "unit's own" : "ones your cables are on"}, for both directions.</>,
     w.by === "usb" ? <><b>The cable:</b> it must carry data, not only power.</> : <><b>The cables:</b> both are needed. Your interface's OUT goes to the unit's IN, and the unit's OUT to the interface's IN.</>,
     <><b>Another program</b> may have the port, on Windows above all: close it.</>,

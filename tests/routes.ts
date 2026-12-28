@@ -1,10 +1,12 @@
-/** Two ways into a unit that the example doesn't have, whole, for the tests and the page tests/parts/routes.tsx: a firmware that goes as SysEx over the page's own
- *  MIDI connection to a unit that says nothing meanwhile, and one whose last blocks rewrite the unit's own update mode. All of it is invented. */
+/** Three ways into a unit that the example doesn't have, whole, for the tests and the page tests/parts/routes.tsx: a firmware that goes as SysEx over the page's own
+ *  MIDI connection to a unit that says nothing meanwhile, one whose last blocks rewrite the unit's own update mode, and one that
+ *  takes blocks over MIDI while it runs, answers each, and must stay on after a break. All of it is invented. */
 import type { Link } from "../src/core/link.js";
 import { sha256 } from "../src/files/bytes.js";
 import type { Images, Route } from "../src/install/installer.js";
 import { sendBlocks, sendTimed, type Stream } from "../src/install/send.js";
-import { type Wire, WireError } from "../src/install/wire.js";
+import type { Line } from "../src/core/line.js";
+import { lineWire, type Wire, WireError } from "../src/install/wire.js";
 
 export const PARTS = 6;
 const image = async (seed: number) => { const bytes = Uint8Array.from({ length: PARTS }, (_, i) => (i * 5 + seed) & 127); return { bytes, sum: await sha256(bytes) }; };
@@ -44,5 +46,48 @@ export const lastPartRoute = (o: { dieAt?: () => number; blockMs?: number; keepO
     open: async () => wire(dieAt()), pretend: (_way, pull) => wire(pull ? PARTS - 1 : Infinity), greet: async () => null,
     send: (w, { bytes, sum }, watch) => sendBlocks(w, bytes, { allowed: [sum], ready: async () => null, start: Uint8Array.of(0xaa), startMs: 50, blocks: PARTS, block: (b, n) => [b.slice(n, n + 1)], blockMs: () => 50, refusal: () => null, silent: "The unit stopped answering.", firstWritten: 0, keepOnFrom, pauseMs: 0 }, watch),
     close: (w) => w.close(), again: "Switch it on with SHIFT held.", ...more,
+  };
+};
+
+/** The pretend unit of the third way. It runs from its memory, so writing its flash changes nothing until it is switched off and on; then it starts what the
+ *  flash holds if that is whole, and its update mode if not. Either firmware, and the update mode, says who it is and takes blocks. */
+export class RunningUnit {
+  runs: "original" | "ours" | "update mode" | "nothing" = "original";
+  readonly flash = Array.from({ length: PARTS }, (_, i) => (i * 5 + 2) & 127);
+  /** blocks written, in their order */
+  readonly written: number[] = [];
+  /** times that its power was cut */
+  cuts = 0;
+  hears(m: ArrayLike<number>): number[] | null {
+    if (this.runs === "nothing" || m[1] !== 0x7d) return null;
+    if (m[2] === 0x66) return [0xf0, 0x7d, 0x67, ["original", "ours", "update mode"].indexOf(this.runs), 0xf7];
+    if (m[2] !== 0x68) return null;
+    this.flash[m[3]!] = m[4]!, this.written.push(m[3]!);
+    return [0xf0, 0x7d, 0x69, m[3]!, 0xf7];
+  }
+  off() { this.runs = "nothing", this.cuts++; }
+  on() { const is = (seed: number) => this.flash.every((b, i) => b === ((i * 5 + seed) & 127)); this.runs = is(1) ? "ours" : is(2) ? "original" : "update mode"; }
+}
+/** what of a message is this way's, and not the page's own talk with the unit */
+export const isUpdate = (m: ArrayLike<number>) => m[1] === 0x7d && m[2]! >= 0x66 && m[2]! <= 0x69;
+const WHO = Uint8Array.of(0xf0, 0x7d, 0x66, 0xf7);
+/** the line to one that stands beside the page, to practise on; its cable is pulled at block `goneAt` */
+function lineTo(u: RunningUnit, blockMs: number, goneAt = Infinity): Line {
+  let q: { at: number; m: Uint8Array }[] = [];
+  const lost = () => (u.written.length >= goneAt ? "The pretend cable was pulled." : null), whole = () => { const w = lost(); if (w) throw new Error(w); };
+  return {
+    lost, drain: () => void (q = []), close: () => undefined,
+    send: (m) => { whole(); const a = u.hears(m); if (a) q.push({ at: performance.now(), m: Uint8Array.from(a) }); },
+    receive: async (ms) => { await new Promise((r) => setTimeout(r, q.length ? blockMs : Math.min(ms, 50))); whole(); return q.shift() ?? null; },
+  };
+}
+export const runningRoute = (link: () => Link, { blockMs = 5, answerMs = 300 }: { blockMs?: number; answerMs?: number } = {}, more: Partial<Route<Wire>> = {}): Route<Wire> => {
+  const ask = async (w: Wire) => { await w.send(WHO); return (await w.receive(answerMs))?.[2] === 0x67 ? null : "The unit doesn't answer."; };
+  const wire = (l: Line | null) => l && lineWire(l, isUpdate);
+  return {
+    name: "running-unit", midi: true, stayOn: true, blocks: () => PARTS, mostBytes: 1 << 16, images, pretendImages: images, firstWritten: 0, cant: () => null,
+    open: async () => wire(link().line()), pretend: (_way, pull) => wire(lineTo(new RunningUnit(), blockMs, pull ? PARTS / 2 : Infinity))!, greet: ask,
+    send: (w, { bytes, sum }, watch) => sendBlocks(w, bytes, { allowed: [sum], ready: ask, start: WHO, startMs: answerMs, blocks: PARTS, block: (b, n) => [Uint8Array.of(0xf0, 0x7d, 0x68, n, b[n]!, 0xf7)], blockMs: () => answerMs, refusal: (a, to) => (to === "start" || a[3] === to ? null : "The unit said no."), silent: "The unit stopped answering.", firstWritten: 0, pauseMs: blockMs }, watch),
+    close: (w) => w.close(), again: "Keep the unit switched on.", ...more,
   };
 };

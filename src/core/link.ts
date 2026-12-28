@@ -11,6 +11,7 @@
  *
  *  The device gives its session and what to do with it (`begin`); the page listens to `state`. */
 import { guardJobs, holdUnit } from "./guards.js";
+import { type Line, lineOver } from "./line.js";
 import type { Log } from "./log.js";
 import { MidiPorts, midiSupport, requestMidi, type MidiAccessLike } from "./midi.js";
 import { type Port, tap } from "./port.js";
@@ -81,6 +82,7 @@ export class Link {
   private turn = 0;
   private ending = false;
   private readonly held = new Set<Hold>();
+  private readonly stays = new Set<{ why: string }>();
   /** why nothing goes out, and what ends that for the session that is there */
   private readonly hushes = new Map<{ why: string }, (() => void) | null>();
   /** nothing of the page's or the session's gets through to the port */
@@ -140,9 +142,17 @@ export class Link {
     this.tell();
     return () => void (this.held.delete(h) && this.tell());
   }
-  /** A unit is being written to, in words, or null. */
+  /** Until the returned function is called: a unit's power must stay on, though nothing is written to it just now (`powerOn` says so). It can be connected
+   *  and let go of as always, since the way on may lead over this connection. */
+  keepOn(why: string): () => void {
+    const s = { why };
+    this.stays.add(s);
+    this.tell();
+    return () => void (this.stays.delete(s) && this.tell());
+  }
+  /** A unit is being written to, or must stay on, in words, or null. */
   get powerOn(): string | null {
-    return [...this.held].find((h) => h.powerOn)?.why ?? null;
+    return [...this.held].find((h) => h.powerOn)?.why ?? [...this.stays][0]?.why ?? null;
   }
   /** Why nothing is sent to the unit just now, or null. */
   get hushed(): string | null {
@@ -186,6 +196,11 @@ export class Link {
     if (this.cantStream || !this.ports) return null;
     const to = this.ports.stream();
     return { lost: () => to.lost(), send: (m) => (this.o.log.add("out", m), to.send(m)) };
+  }
+  /** The same with the way back, for a unit that answers what it is sent. `close` it when done. Null: `cantStream`. */
+  line(): Line | null {
+    const to = this.stream();
+    return to && this.ports && lineOver(this.ports, to);
   }
   /** That something isn't done while `job` holds the unit, in words for the owner. */
   notNow(job: string) {

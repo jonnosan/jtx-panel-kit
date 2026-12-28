@@ -65,16 +65,17 @@ export function PanelPage<M extends UnitModel>(p: PanelSpec<M>) {
   f?.tie(link); // before anything can be clicked; once
   useLive((again) => m.on("state", again), [m]);
   useLive((again) => f?.on(again) ?? (() => undefined), [f]);
-  const [tab, setTab] = useState("start"), [tabs] = useState(() => [["start", "Start"], ["play", "Play"], ...(p.tabs ?? []).map((t) => [t.id, t.name]), ["firmware", "Firmware"], ["log", "MIDI log"], ["help", "Help"]].map(([id, name]) => ({ id: id as string, name: name as string })));
+  const playName = w.play ?? "Play", either = !!w.originalAnswers;
+  const [tab, setTab] = useState("start"), [tabs] = useState(() => [["start", "Start"], ["play", playName], ...(p.tabs ?? []).map((t) => [t.id, t.name]), ["firmware", "Firmware"], ["log", "MIDI log"], ["help", "Help"]].map(([id, name]) => ({ id: id as string, name: name as string })));
   useLayoutEffect(() => scrollTo(0, 0), [tab]);
   // where the device says so (`answersWhenWhole`): a unit that answers has been put right
-  // and one that said nothing while it was written to has now been asked
-  const whole = !!f && (!!f.route.answersWhenWhole || f.job.unasked) && m.mode === "unit" && m.linked && !f.practice;
+  // and one that said nothing while it was written to has now been asked. Only the firmware that was sent proves it, where the other one answers too
+  const whole = !!f && ((!!f.route.answersWhenWhole && !f.route.stayOn) || f.job.unasked) && m.mode === "unit" && m.linked && !f.practice && (either ? m.ours === (f.way === "on") : m.ours === true);
   useLayoutEffect(() => { if (whole) void f?.job.runs(); }, [whole]);
   const go = (t: string) => setTab(t), firmware = () => go("firmware");
   const demo = () => { if (m.demo()) go("play"); }, mine = () => void m.connect().then((ok) => ok && go("play"));
   const gh = `https://github.com/${p.repo}`, sources: Sources = { firmware: `${gh}/tree/main/${p.source ?? "firmware"}`, page: gh, ...(p.notes ? { notes: p.notes } : {}) };
-  const page = `${w.name} ${p.build}`, now = m.mode === "none" ? "no unit connected" : `${m.firmware ?? "no answer (original firmware?)"}${m.mode === "demo" ? ", demo unit" : ""}`;
+  const page = `${w.name} ${p.build}`, now = m.mode === "none" ? "no unit connected" : `${m.firmware ?? (either ? "no answer" : "no answer (original firmware?)")}${m.mode === "demo" ? ", demo unit" : ""}`;
   const report = (): Report => ({ repo: p.repo, page, firmware: now });
   const on = m.mode !== "none", cant = noMidi(), job = f?.job, away = link.elsewhere || link.silent;
   const why = link.holds ?? "", shut = !!cant || !!why; // connecting would change the unit under a job, or lead to words that don't fit one
@@ -83,7 +84,7 @@ export function PanelPage<M extends UnitModel>(p: PanelSpec<M>) {
   const inUse = <button class="main" id="in-use" onClick={() => go("play")}>In use now: show it</button>;
   const props = { m, go }, own = p.tabs?.find((t) => t.id === tab);
   const play = () =>
-    !on ? <><h1>Play</h1><p>This part needs a unit, or the demo unit.</p><div class="row"><button class="main" id="play-demo" disabled={!!why} title={why || undefined} onClick={demo}>Start the demo unit</button><button id="play-mine" disabled={shut} title={why || undefined} onClick={mine}>Connect my {w.device}</button></div></>
+    !on ? <><h1>{playName}</h1><p>This part needs a unit, or the demo unit.</p><div class="row"><button class="main" id="play-demo" disabled={!!why} title={why || undefined} onClick={demo}>Start the demo unit</button><button id="play-mine" disabled={shut} title={why || undefined} onClick={mine}>Connect my {w.device}</button></div></>
     : m.strange ? <section id="strange"><h1>Firmware this page does not know</h1><p>The unit answers as {m.firmware}. The page won't guess what that can do, and reads nothing from it. Load the page again to get the newest one.</p></section>
     : link.hushed && !away ? quiet()
     : away ? <Trouble link={link} causes={<ul>{causesOf(w).map((c, i) => <li key={i}>{c}</li>)}</ul>} title={m.mode === "demo" ? "The demo unit does not answer" : undefined} />
@@ -102,21 +103,22 @@ export function PanelPage<M extends UnitModel>(p: PanelSpec<M>) {
           {job?.elsewhere && <Notice alert id="other-tab"><b>Another tab of this page is writing to a {w.device}.</b> Don't touch its power or its cable, and go on in that tab.</Notice>}
           {job?.warns && <Notice alert id="warned"><b>Leave the {w.device}'s power on.</b> The page was closed in the last part of an install. <button class="small" onClick={() => { f?.begin(f.way, false); firmware(); }}>Show what to do</button></Notice>}
           {(job?.running || job?.held) && tab !== "firmware" && <Notice id="busy-flash">{job.held ? "Leave the unit's power on." : "Installing. Don't touch the unit's power or cable, and leave this tab open."} <button class="small" onClick={firmware}>Show it</button></Notice>}
-          {f && !f.practice && job?.broke && tab !== "firmware" && <Notice alert id="hurt">An install on a {w.device} broke off on this computer, and hasn't been finished since: the unit may not start until it is. <button class="small" id="mend" onClick={() => { f.finish(); firmware(); }}>Finish it</button> <button class="small" id="mended" onClick={() => void job.runs()}>It was finished since, some other way</button></Notice>}
+          {f?.mustStay && tab !== "firmware" && <Notice alert id="hurt"><b>Leave the {w.device}'s power on.</b> An install on it broke off on this computer. It may still run, but it may not start again until the file has been sent once more. <button class="small" id="mend" onClick={() => { f.finish(); firmware(); }}>Send it again</button> <button class="small" id="mended" onClick={() => void job?.runs(true)}>It was finished since, some other way</button></Notice>}
+          {f && !f.practice && !f.route.stayOn && job?.broke && tab !== "firmware" && <Notice alert id="hurt">An install on a {w.device} broke off on this computer, and hasn't been finished since: the unit may not start until it is. <button class="small" id="mend" onClick={() => { f.finish(); firmware(); }}>Finish it</button> <button class="small" id="mended" onClick={() => void job.runs()}>It was finished since, some other way</button></Notice>}
           {f && !f.practice && job?.unasked && job.state.is === "none" && tab !== "firmware" && <Notice id="unasked">Our last install on a {w.device} was sent to the end, but the unit hasn't answered this page since. <button class="small" onClick={() => { f.ask(); if (on) go("play"); else mine(); }}>Ask it now</button> <button class="small" id="unasked-starts" onClick={() => { f.ask(); void job.runs(); }}>It starts as it should</button></Notice>}
           {on && away && !link.powerOn && tab !== "play" && tab !== "start" && <Notice id="trouble-away">{link.words}. <button class="small" onClick={() => go("play")}>What to do</button></Notice>}
           {p.notices && <p.notices {...props} />}
         </>}
         panel={!on || tab === "start" ? null : tab === "play"
           ? <><p.Front {...props} />{p.Under && <p.Under {...props} />}<p class="caption">{m.linked ? <>Drag a knob, press a key. <Untested of={claims.panel} /></> : "The panel wakes up when the unit answers."}</p>
-              {m.mode === "demo" && <div class="card demo row" id="at-the-unit" role="group" aria-label="The demo unit"><b>Demo unit</b>{!m.stock && p.AtTheUnit && <p.AtTheUnit {...props} />}<button class="small" id="demo-stock" onClick={() => void m.demo(!m.stock)}>{m.stock ? "Put our firmware on it" : "Give it its original firmware"}</button></div>}</>
+              {m.mode === "demo" && <div class="card demo row" id="at-the-unit" role="group" aria-label="The demo unit"><b>Demo unit</b>{(!m.stock || either) && p.AtTheUnit && <p.AtTheUnit {...props} />}<button class="small" id="demo-stock" onClick={() => void m.demo(!m.stock)}>{m.stock ? "Put our firmware on it" : "Give it its original firmware"}</button></div>}</>
           : <Strip words={m.linked ? p.brief(m) : "The panel wakes up when the unit answers"} more={m.mode === "demo" ? "demo unit" : m.linked ? "connected" : ""} show={() => go("play")}><p.Front {...props} /></Strip>}
         about={report} sources={sources} small={<>{page}. An independent project, not made or endorsed by {w.maker.replace(/\.$/, "")}. {w.help.marks}</>}>
         {tab === "start" ? <Start name={w.name} lead={w.start.lead} text={w.start.text} picture={w.start.picture ?? (on ? undefined : <div class="picture" inert aria-hidden="true"><p.Front {...props} /></div>)} cant={cant}
             demo={{ id: "demo", title: "Demo unit", text: w.start.demo, children: m.mode === "demo" ? inUse : <button class={on ? "" : "main"} id="demo" disabled={!!why} title={why || undefined} onClick={demo}>{on ? "Start the demo unit instead" : "Start the demo unit"}</button> }}
-            cards={[{ id: "mine", title: `My ${w.device} has this firmware`, text: <>{w.start.mine} <Untested of={claims.connect} /></>, children: m.mode === "unit" ? inUse : <button class={on ? "" : "main"} id="mine" disabled={shut} title={why || undefined} onClick={mine}>{on ? "Connect it instead of the demo" : `Connect my ${w.device}`}</button> },
-              { id: "stock", title: "My unit still has its original firmware", text: w.start.stock ?? "What you need, what can go wrong, every step, and how to go back.", children: <button id="stock" onClick={firmware}>Show me</button> }]} />
-          : tab === "firmware" ? (p.Firmware ? <p.Firmware {...props} /> : p.install ? <Steps m={m} f={p.install.installer} w={p.install.words} claims={p.install.claims} device={w.device} report={report} source={sources.firmware as string} {...(p.install.more ? { more: p.install.more } : {})} /> : null)
+            cards={[{ id: "mine", title: either ? `My ${w.device}, with either firmware` : `My ${w.device} has this firmware`, text: <>{w.start.mine} <Untested of={claims.connect} /></>, children: m.mode === "unit" ? inUse : <button class={on ? "" : "main"} id="mine" disabled={shut} title={why || undefined} onClick={mine}>{on ? "Connect it instead of the demo" : `Connect my ${w.device}`}</button> },
+              { id: "stock", title: either ? "Our firmware, on and off again" : "My unit still has its original firmware", text: w.start.stock ?? "What you need, what can go wrong, every step, and how to go back.", children: <button id="stock" onClick={firmware}>Show me</button> }]} />
+          : tab === "firmware" ? (p.Firmware ? <p.Firmware {...props} /> : p.install ? <Steps m={m} f={p.install.installer} w={p.install.words} claims={p.install.claims} device={w.device} originalAnswers={either} play={playName} report={report} source={sources.firmware as string} {...(p.install.more ? { more: p.install.more } : {})} /> : null)
           : tab === "log" ? <LogView log={m.log} what={w.reads} about={() => `${page}; ${now}`} report={report} />
           : tab === "help" ? (p.Help ? <p.Help {...props} /> : <Manual w={w} claims={claims} page={page} report={report} sources={sources} powerOn={link.powerOn} />)
           : own ? <own.View {...props} /> : play()}

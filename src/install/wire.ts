@@ -2,6 +2,7 @@
  *  HID), the other a demo unit. The device's data says which unit to look for and which endpoint to use; which messages may go over
  *  it is the device's code, and no page offers a way to send anything else. */
 import type { Direction } from "../core/port.js";
+import type { Line } from "../core/line.js";
 import { later } from "../core/timer.js";
 
 export interface Wire {
@@ -28,6 +29,30 @@ export const tapWire = (w: Wire, see: (dir: Direction, m: Uint8Array) => void): 
   },
   close: () => w.close(),
 });
+
+/** A Line (the page's own MIDI connection, `link.line()`) as a wire for `sendBlocks`. `mine`: the messages that are answers to an update; whatever else the unit
+ *  sends meanwhile (a clock, a meter) is passed over. A message counts as sent once the browser has it, so the time an answer may take (`blockMs`) must hold
+ *  the block's own time on the cable too: 0.32 ms a byte over DIN. */
+export function lineWire(line: Line, mine: (m: Uint8Array) => boolean): Wire {
+  const said = (e: unknown) => new WireError((e as Error).message);
+  return {
+    async send(b) {
+      try {
+        line.send(b);
+      } catch (e) {
+        throw said(e);
+      }
+    },
+    async receive(ms) {
+      for (const end = performance.now() + ms; ; ) {
+        const got = await line.receive(end - performance.now()).catch((e: unknown) => { throw said(e); });
+        if (!got) return line.close(), null;
+        if (mine(got.m)) return got.m;
+      }
+    },
+    close: async () => line.close(),
+  };
+}
 
 /** The part of WebUSB used here, so that tests can drive it. */
 export interface UsbDeviceLike {

@@ -6,9 +6,9 @@ import { Log } from "../src/core/log.js";
 import { Poller } from "../src/core/poller.js";
 import { NoAnswer, PortBack, Session } from "../src/core/session.js";
 import { Installer, type Route, type Way } from "../src/install/installer.js";
-import { openUsb, type UsbDeviceLike } from "../src/install/wire.js";
+import { lineWire, openUsb, type UsbDeviceLike, WireError } from "../src/install/wire.js";
 import { FakeMidi } from "../src/testing/fakemidi.js";
-import { lastPartRoute, message, PARTS, sysexRoute } from "./routes.js";
+import { isUpdate, lastPartRoute, message, PARTS, RunningUnit, runningRoute, sysexRoute } from "./routes.js";
 
 const store = new Map<string, string>(), tabs = new Set<(e: unknown) => void>();
 const g = globalThis as unknown as Record<string, unknown>, was: Record<string, PropertyDescriptor | undefined> = {};
@@ -583,5 +583,153 @@ describe("the real unit, while this tab does something else", () => {
       expect(f.found).toBe(goneIsOff);
       if (!goneIsOff) f.wasOff(), await f.find(), expect(f.found).toBe(true);
     }
+  });
+});
+
+describe("a unit that takes its firmware while it runs, and must stay on after a break", () => {
+  /** a page on such a unit. `cut`: its cable comes out as block n arrives, before or after the unit has written it */
+  function rig(p = page(), u = new RunningUnit()) {
+    const ports = [p.midi.ins.get("a")!, p.midi.outs.get("a")!] as const, real = ports[1].send.bind(ports[1]), cut = { at: -1, after: false };
+    const plug = async (on: boolean) => { if (on) p.midi.ins.set("a", ports[0]), p.midi.outs.set("a", ports[1]), p.midi.ears.forEach((e) => e({})); else p.midi.unplug("a"); await wait(); };
+    ports[1].send = (d, at) => {
+      real(d, at);
+      const now = d[2] === 0x68 && d[3] === cut.at;
+      if (now && !cut.after) return void (cut.at = -1, p.midi.unplug("a"));
+      const a = u.hears(d);
+      if (now) return void (cut.at = -1, p.midi.unplug("a"));
+      if (a) queueMicrotask(() => ports[0].feed(a));
+    };
+    return { ...p, u, cut, plug, pings: () => ports[1].got.filter((x) => !isUpdate(x.d)).length };
+  }
+  const stays = expect.stringContaining("needs the file once more"), whole = [0, 1, 2, 3, 4, 5];
+
+  it("a break at every block: it is kept on and quiet, the file goes in again from its first block, and it starts", async () => {
+    for (const after of [false, true]) for (let n = 0; n < PARTS; n++) {
+      store.clear();
+      const r = rig(), f = await installer(runningRoute(() => r.link), r.link);
+      await r.connect(), await toSend(f);
+      Object.assign(r.cut, { at: n, after });
+      await f.send();
+      expect([f.job.state, f.job.held, f.mustGo, f.canSayOff, f.mustStay], `${n} ${after}`).toEqual([expect.objectContaining({ is: "failed", written: true, confirmed: n }), false, false, false, true]);
+      expect([r.link.powerOn, r.link.holds, store.get("running-unit:half-written"), store.has("running-unit:begun")]).toEqual([stays, null, "written", false]);
+      const quiet = r.pings();
+      await r.plug(true), await wait(20);
+      expect([r.pings(), r.link.hushed]).toEqual([quiet, stays]);
+      f.again(), await f.find(), f.next();
+      r.u.written.length = 0;
+      await f.send();
+      expect([f.job.state.is, r.u.written, f.mustStay, r.link.powerOn, r.u.cuts]).toEqual(["done", whole, false, null, 0]);
+      r.u.off(), r.u.on();
+      expect(r.u.runs).toBe("ours");
+      f.next(), f.ask();
+      await until(() => r.link.linked);
+    }
+  });
+  it("a sender or a route that says its owner must say how it ended is not heard: he need not", async () => {
+    const r = rig(), f = await installer(runningRoute(() => r.link, {}, { keepOnFrom: 0, send: async (_u, _i, w) => (w.progress?.(2, PARTS), { is: "failed", confirmed: 2, written: true, stopped: false, keepOn: true, why: "gone" }) }), r.link);
+    await r.connect(), await toSend(f), await f.send();
+    expect([f.job.held, f.mustStay]).toEqual([false, true]);
+  });
+  it("loaded again: it connects, says nothing to the unit, and leads to the end the way it was going", async () => {
+    const r = rig(), f = await installer(runningRoute(() => r.link), r.link);
+    await r.connect(), await toSend(f, "off");
+    r.cut.at = 3, await f.send();
+    r.link.stop(), await r.plug(true);
+    const q = page(undefined, r.midi), g = await installer(runningRoute(() => q.link), q.link), from = r.pings();
+    expect([g.mustStay, g.job.held, q.link.powerOn, q.link.holds]).toEqual([true, false, stays, null]);
+    await q.connect(), await wait(30);
+    expect([r.pings() - from, q.link.hushed, q.link.linked]).toEqual([0, stays, false]);
+    g.finish();
+    expect([g.way, g.asks]).toEqual(["off", false]);
+    g.next(), g.walk.tick("risk", true), g.next(), g.walk.tick("own", true), g.next(), await g.choose(file), g.next(), await g.find(), g.next(), await g.send();
+    r.u.off(), r.u.on();
+    expect([g.job.state.is, g.mustStay, r.u.runs]).toEqual(["done", false, "original"]);
+  });
+  it("a second tab says it too, also while it practises or stands at its last step, and its owner may say there that it is over", async () => {
+    const r = rig(), a = await installer(runningRoute(() => r.link), r.link), two = page(), b = await installer(runningRoute(() => two.link), two.link);
+    b.begin("on", true);
+    await r.connect(), await toSend(a), r.cut.at = 2, await a.send();
+    await until(() => b.mustStay);
+    expect([b.practice, two.link.powerOn, b.job.hurt]).toEqual([true, stays, false]);
+    expect(await b.job.runs(true)).toBe(true);
+    await until(() => !r.link.powerOn); // told a moment later
+    expect([b.mustStay, two.link.powerOn, r.link.powerOn, b.practice]).toEqual([false, null, null, true]);
+  });
+  it("while another tab writes to it, that is what is said, and no step in between has it said that its power may be cut", async () => {
+    const r = rig(), a = await installer(runningRoute(() => r.link, { blockMs: 15 }), r.link), two = page(), b = await installer(runningRoute(() => two.link), two.link), said: (string | null)[] = [];
+    await r.connect(), await toSend(a);
+    const go = a.send();
+    await until(() => b.job.elsewhere);
+    two.link.on(() => void (said.at(-1) !== two.link.powerOn && said.push(two.link.powerOn)));
+    r.cut.at = 4, await go;
+    await until(() => b.mustStay, 4000);
+    expect(said.filter((x) => x === null)).toEqual([]);
+    expect([two.link.powerOn, b.busy]).toEqual([stays, false]);
+  });
+  it("switched off all the same: it comes up in its update mode, and the same steps bring it back", async () => {
+    const r = rig(), f = await installer(runningRoute(() => r.link), r.link);
+    await r.connect(), await toSend(f), r.cut.at = 3, await f.send(), await r.plug(true);
+    r.u.off();
+    f.again(), await f.find();
+    expect([f.found, f.said?.text, f.mustStay]).toEqual([false, "The unit doesn't answer. Nothing was changed. Keep the unit switched on.", true]);
+    r.u.on();
+    expect(r.u.runs).toBe("update mode");
+    await f.find(), f.next(), await f.send();
+    r.u.off(), r.u.on();
+    expect([f.job.state.is, r.u.runs, f.mustStay]).toEqual(["done", "ours", false]);
+  });
+  it("on the pretend unit nothing is kept, and in a browser that keeps nothing the page still knows", async () => {
+    const r = rig(), f = await installer(runningRoute(() => r.link), r.link);
+    await toFind(f, "on", true), f.pull = true, await f.find(), f.next(), await f.send();
+    expect([f.job.state, f.mustStay, r.link.powerOn, store.size]).toEqual([expect.objectContaining({ is: "failed", confirmed: 2 }), false, null, 0]);
+    put("localStorage", { getItem: () => null, setItem: () => { throw new Error("off"); }, removeItem: () => { throw new Error("off"); } });
+    const q = rig(), g = await installer(runningRoute(() => q.link), q.link);
+    await q.connect(), await toSend(g), q.cut.at = 1, await g.send();
+    expect([g.mustStay, q.link.powerOn]).toEqual([true, stays]);
+  });
+});
+
+describe("a line that hears what the unit answers", () => {
+  const rig = async () => { const p = page(); await p.connect(); p.link.hush("a job"); await wait(5); return { ...p, line: p.link.line()!, feed: (...d: number[]) => p.midi.ins.get("a")!.feed(d) }; };
+  it("gives each message with the time it came, waits no longer than it was told to, and drains", async () => {
+    const { line, feed, heard } = await rig(), before = performance.now();
+    feed(0xf0, 9, 0xf7);
+    await wait(15);
+    const got = await line.receive(50);
+    expect([[...got!.m], got!.at >= before && got!.at < performance.now() - 5]).toEqual([[0xf0, 9, 0xf7], true]);
+    expect([await line.receive(10), await line.receive(0)]).toEqual([null, null]);
+    const next = line.receive(1000);
+    feed(0xf0, 8, 0xf7);
+    expect([...(await next)!.m]).toEqual([0xf0, 8, 0xf7]);
+    feed(0xf0, 7, 0xf7), line.drain();
+    expect(await line.receive(5)).toBe(null);
+    line.send(Uint8Array.of(0xf0, 0x33, 0xf7));
+    expect(heard().at(-1)).toEqual([0xf0, 0x33, 0xf7]);
+    line.close(), feed(0xf0, 6, 0xf7);
+    expect(await line.receive(5)).toBe(null);
+  });
+  it("a port that goes ends the waiting at once, and the line stays lost when it comes back", async () => {
+    const { line, feed, midi, link } = await rig(), u = [midi.ins.get("a")!, midi.outs.get("a")!] as const, t = performance.now();
+    feed(0xf0, 9, 0xf7), await line.receive(5);
+    const next = line.receive(5000).catch((e: Error) => e.message);
+    midi.unplug("a");
+    expect([await next, performance.now() - t < 1000]).toEqual(["The MIDI port has gone.", true]);
+    expect(link.line()).toBe(null);
+    midi.ins.set("a", u[0]), midi.outs.set("a", u[1]), midi.ears.forEach((e) => e({})), await wait();
+    expect(line.lost()).toBe("The MIDI port went away for a moment.");
+    expect(() => line.send(Uint8Array.of(0xf0, 1, 0xf7))).toThrow("for a moment");
+    await expect(line.receive(5)).rejects.toThrow("for a moment");
+  });
+  it("as a wire it passes over what isn't an answer, without waiting longer for that, and is closed after a silence", async () => {
+    const { line, feed, midi } = await rig(), w = lineWire(line, (m) => m[1] === 9), t = performance.now();
+    const meters = setInterval(() => feed(0xf0, 5, 0xf7), 3), got = w.receive(500);
+    await wait(12), feed(0xf0, 9, 0xf7);
+    expect([...(await got)!]).toEqual([0xf0, 9, 0xf7]);
+    expect([await w.receive(30), performance.now() - t < 400]).toEqual([null, true]);
+    clearInterval(meters), feed(0xf0, 9, 0xf7);
+    expect(await w.receive(5)).toBe(null);
+    midi.unplug("a");
+    await expect(w.send(Uint8Array.of(0xf0, 1, 0xf7))).rejects.toBeInstanceOf(WireError);
+    await expect(w.receive(5)).rejects.toBeInstanceOf(WireError);
   });
 });

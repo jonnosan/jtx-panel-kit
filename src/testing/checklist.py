@@ -495,7 +495,7 @@ def silent(browser, url):
     said = until(p, "!!document.querySelector('#trouble')", 6)
     p.wait_for_timeout(2500)
     out = sent(p)
-    check("C20", said and p.locator("#trouble li:visible").count() >= 3 and "firmware" in text(p, "#trouble").lower(), "the likely causes, the original firmware among them")
+    check("C20", said and p.locator("#trouble li:visible").count() >= 3 and (CONFIG.get("originalAnswers") or "firmware" in text(p, "#trouble").lower()), "the likely causes, the original firmware among them")
     check("C20", 1 <= len(out) <= 6 and len(set(out)) == 1, f"only the question goes out: {sorted(set(out))[:4]}, {len(out)} times")
     check("C20", p.locator("#port-output").count() and p.locator("#port-input").count(), "the ports can be changed there")
     check("C20", not p.evaluate(ON) and "not answer" in text(p, "#status"), f"the top of the page says it: {text(p, '#status')!r}")

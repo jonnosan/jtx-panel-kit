@@ -9,9 +9,9 @@
 //
 // Nothing here writes to GitHub, or to any folder but the one that --pin or --link names. A folder is tested as it was committed.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { commitOf, git, json, KIT, link, pin, pinned, pushed } from "./lib.mjs";
 
 const args = process.argv.slice(2), stop = (why) => (console.error(`fleet: ${why}`), process.exit(2));
@@ -78,9 +78,10 @@ if (test) {
   console.log("");
   try {
     for (const p of on) {
-      const dir = join(tmp, p.name), run = (cmd, ...a) => spawnSync(cmd, a, { cwd: dir, encoding: "utf8", env: { ...process.env, CI: "1", NO_COLOR: "1" }, maxBuffer: 1 << 28 });
+      // a panel may be a folder in a bigger repo: that is cloned, and the panel is found in it
+      const top = p.dir && git(p.dir, "rev-parse", "--show-toplevel").trim(), copy = join(tmp, p.name), dir = top ? join(copy, relative(realpathSync(top), realpathSync(p.dir))) : copy, run = (cmd, ...a) => spawnSync(cmd, a, { cwd: dir, encoding: "utf8", env: { ...process.env, CI: "1", NO_COLOR: "1" }, maxBuffer: 1 << 28 });
       try {
-        execFileSync("git", ["clone", "--quiet", "--depth=1", ...(branch ? ["--branch", branch] : []), p.dir ? `file://${p.dir}` : `https://github.com/${p.repo}.git`, dir], { stdio: ["ignore", "ignore", "pipe"] });
+        execFileSync("git", ["clone", "--quiet", "--depth=1", ...(branch ? ["--branch", branch] : []), top ? `file://${top}` : `https://github.com/${p.repo}.git`, copy], { stdio: ["ignore", "ignore", "pipe"] });
         link(dir);
       } catch (e) {
         bad++;

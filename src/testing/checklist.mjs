@@ -9,6 +9,7 @@
 //
 //     "unit": "src/demo.ts#DemoUnit"    its demo unit: a class whose `new` without arguments has our firmware (send, listen, start)
 //     "port": "Example Box"             what the unit's MIDI port is called
+//     "originalAnswers": true            as in the page's words: the causes of no answer then needn't name the original firmware
 //     "hold": [{ "key": "KeyD" or "press": ".panel [data-code='2']", "shift": true, "tab": "play", "down": "^90", "up": "^80" }]
 //                                       what the page can hold down, and the messages (hex, a regular expression) that begin and end it. `shift`: with
 //                                       Shift it stays down when the hand goes, until Disconnect or the page's end

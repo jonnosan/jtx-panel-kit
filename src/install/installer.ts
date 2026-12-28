@@ -41,6 +41,11 @@ export interface Route<U> {
   midi?: boolean;
   /** false: after an install that broke off the unit needs no power cycle before it is written to again (a file on a card, a chip) */
   powerCycle?: boolean;
+  /** The unit takes its firmware while it runs (from its memory), and after an install that broke off it must STAY ON: it can take the file again, and
+   *  switched off it may not start. The page says so wherever it speaks of that install, also in another tab and after a reload, and no text of the kit's
+   *  has the unit switched off, until a file has gone in whole. No power cycle is asked for, `keepOnFrom` isn't looked at (its owner needn't say how it
+   *  ended), and an answer proves nothing (`answersWhenWhole`). Words: `sending.offAnyway`. Only if a file may be sent again from its first block */
+  stayOn?: boolean;
   /** the unit says nothing while it is written to: "done" means only that everything was sent */
   silent?: boolean;
   /** a unit that answers this page after it was started is whole: what broke off before has been put right. Only if that is so */
@@ -77,6 +82,7 @@ const STEPS: readonly (WalkStep & { id: StepId })[] = [
   { id: "choose" }, { id: "risk", ticks: [{ id: "risk", text: "read what can go wrong" }] }, { id: "own", ticks: [{ id: "own", text: "look after what is stored in your unit" }] },
   { id: "file" }, { id: "find" }, { id: "send" }, { id: "check" },
 ];
+const STAY = "an install broke off, and the unit needs the file once more, from the Firmware tab";
 const SWITCH_OFF = "Switch the unit off first: an install broke off, and its update mode may still hold a part of it. If it has been off since, say so with the button above.";
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -111,6 +117,7 @@ export class Installer<U = unknown> {
   private link: Link | null = null;
   private syncing: "once" | "again" | null = null;
   private holding: { is: string; end(): void } | null = null;
+  private staying: (() => void) | null = null;
   private hushing: { is: string; end(): void; still: Promise<void> } | null = null;
   private went = false;
   private unit: U | null = null;
@@ -121,7 +128,7 @@ export class Installer<U = unknown> {
   constructor(readonly route: Route<U>) {
     const self = this;
     this.practice = !!route.cant();
-    this.job = new SendJob({ name: route.name, get blocks() { return route.blocks(self.way); }, firstWritten: route.firstWritten, silent: !!route.silent, parts: route.powerCycle !== false, tell: () => this.tell(), restored: () => this.resume() });
+    this.job = new SendJob({ name: route.name, get blocks() { return route.blocks(self.way); }, firstWritten: route.firstWritten, silent: !!route.silent, parts: route.powerCycle !== false && !route.stayOn, tell: () => this.tell(), restored: () => this.resume() });
     if (this.practice) this.job.use(false);
     this.walk = this.steps();
     route.whenGone?.(() => {
@@ -146,7 +153,12 @@ export class Installer<U = unknown> {
   }
   /** The same of the real unit, whatever this tab does just now: the pretend unit doesn't change what the real one needs. */
   get needsOff() {
-    return this.broken && !this.fresh && this.route.powerCycle !== false;
+    return this.broken && !this.fresh && this.route.powerCycle !== false && !this.route.stayOn;
+  }
+  /** An install on the real unit broke off, here, in another tab or before a reload, and the unit must stay on until the file has gone in (`stayOn`):
+   *  whatever this tab does just now. */
+  get mustStay() {
+    return !!this.route.stayOn && this.job.realBroke;
   }
   private get broken() {
     return this.job.realHurt || this.job.begun;
@@ -211,21 +223,25 @@ export class Installer<U = unknown> {
       : job.held ? [practice ? "the pretend unit's power must stay on" : "the unit's power must stay on, as the Firmware tab says", real]
       : job.elsewhere ? ["another tab of this page is writing a firmware", true]
       : job.warns ? ["a unit's power must stay on, as the Firmware tab says", true]
-      : real && (this.looking || this.found) ? ['the Firmware tab keeps the unit for the install. To let go of it, go back there to a step before "Update mode"', false] : null;
+      : real && (this.looking || this.found) ? [`the Firmware tab keeps the unit for the install. To let go of it, go back there to a step before "${this.route.stayOn ? "Find the unit" : "Update mode"}"`, false] : null;
+    const stay = this.mustStay;
+    if (stay) this.staying ??= l.keepOn(STAY);
     const is = hold ? hold.join() : "";
     if (is !== (this.holding?.is ?? "")) {
       const was = this.holding;
       this.holding = hold && { is, end: l.hold(hold[0], { powerOn: hold[1] }) };
       was?.end();
     }
+    if (!stay) this.staying?.(), (this.staying = null);
     // Only what is done with the real unit counts, and what it still needs, also while this tab practises. By any road: a unit on MIDI cables whose
     // update goes over USB hears both
-    const mine = real && !!this.route.midi, busy = real && (on || job.held);
+    const mine = real && !!this.route.midi, busy = real && (on || job.held), free = this.route.stayOn ? "the Firmware tab keeps the connection for the install" : "the unit is in its update mode, or about to be";
     const hush = job.elsewhere && !busy ? "another tab of this page is writing a firmware"
-      : (busy && mine) || job.warns ? "the unit is in its update mode, or about to be"
+      : (busy && mine) || job.warns ? free
       : !busy && this.needsOff ? "an install broke off, and the unit has to be switched off first"
-      : mine && (this.looking || this.found || this.walk?.at === "find" || this.walk?.at === "send") ? "the unit is in its update mode, or about to be"
-      : this.resting ? "the unit is starting with what was sent to it" : "";
+      : stay ? STAY // it still runs, but on half a firmware
+      : mine && (this.looking || this.found || this.walk?.at === "find" || this.walk?.at === "send") ? free
+      : this.resting ? (this.route.stayOn ? "the unit starts with what was sent to it when it is switched off and on" : "the unit is starting with what was sent to it") : "";
     if (hush !== (this.hushing?.is ?? "")) {
       const was = this.hushing;
       this.hushing = hush ? { is: hush, ...l.hush(hush) } : null;
@@ -418,10 +434,11 @@ export class Installer<U = unknown> {
     this.sending = true;
     const before = this.brokeWay, was = this.fresh, { keepOnFrom } = route;
     let ran = false;
-    await this.job.run((watch) => {
+    await this.job.run(async (watch) => {
       if (!practice) (ran = true), this.remember(way); // here it is this tab's: a job that was refused must not change it
-      return route.send(unit, images[way], watch, way);
-    }, typeof keepOnFrom === "function" ? keepOnFrom(way) : keepOnFrom);
+      const end = await route.send(unit, images[way], watch, way);
+      return route.stayOn && end.is === "failed" ? { ...end, keepOn: false } : end;
+    }, route.stayOn ? undefined : typeof keepOnFrom === "function" ? keepOnFrom(way) : keepOnFrom);
     const end = this.job.state as SendState;
     if (ran && end.is === "done") this.remember(null), (this.resting = !!route.midi);
     else if (ran && end.is === "failed" && !end.written) this.remember(before); // only what broke off before still stands

@@ -61,6 +61,13 @@ export abstract class UnitModel<T extends string = string> {
     return false;
   }
 
+  /** What answers is our firmware: true; another that this page knows: false; it isn't known yet: null. The last step of an install says that ours is on
+   *  the unit only for true. As it is here an answer is taken for ours, since most units answer this page with nothing else: a device whose original
+   *  firmware answers too must say it itself. */
+  get ours(): boolean | null {
+    return !this.stock;
+  }
+
   // ---- every page's
   on(t: T | "state", fn: () => void) {
     return this.topics.on(t, fn);
@@ -92,6 +99,7 @@ export abstract class UnitModel<T extends string = string> {
   /** Only from a click: the browser may ask for permission. */
   async connect(): Promise<boolean> {
     if (!(await this.link.connect())) return false;
+    this.stock = false; // that was the demo unit's
     const ports = this.link.ports;
     // nothing but a ping goes out until it has answered, so a wrong guess does no harm
     if (ports && this.named)

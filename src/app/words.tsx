@@ -12,6 +12,11 @@ export interface PanelWords {
   maker: string;
   /** how it is connected: the unit's own USB socket, or a MIDI interface with two cables */
   by: "usb" | "din";
+  /** the original firmware answers this page too: it connects to either, and no text takes a unit that says nothing for one with its original firmware. The
+   *  model must then say which one answers (`UnitModel.ours`) */
+  originalAnswers?: boolean;
+  /** the name of the Play tab; left out: "Play". Its id, and so its address, stays `play` */
+  play?: string;
   start: {
     /** one line on what this makes of the device */
     lead: Text;
@@ -88,6 +93,11 @@ export interface InstallWords {
     /** when nothing has moved for two minutes: what the unit shows if it still works, and what if not. Left out: leave it on, wait ten minutes, then
      *  load the page again */
     stuck?: Text;
+    /** the line above the button, on what must not be touched and until when. Left out: "Don't touch the cable or the power until the unit has started again",
+     *  or with `Route.stayOn`: until the page says that everything is written */
+    hands?: Text;
+    /** with `Route.stayOn`, beside an install that broke off: what to do if the unit was switched off all the same, and doesn't start */
+    offAnyway?: Text;
     /** for a unit whose power must stay on after some failures (`keepOnFrom`): what to wait and look for */
     held?: { why: Text; well: string; else: string };
   };
