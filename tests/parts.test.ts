@@ -39,6 +39,22 @@ function rig(raw = TAP) {
   return { u, s, k: new Keys(s, sender, keyRules(raw)) };
 }
 
+describe("after a soft miss", () => {
+  it("the unit is still there, but the next job pings, and `heard` is told of the same unit again, also after a ping of the job's own", async () => {
+    for (const own of [false, true]) {
+      const u = new Unit(), heard: unknown[] = [], phases: string[] = [];
+      const s = new Session(u, { message: Uint8Array.of(PING), match: (m) => (m[0] === PING ? "unit 1" : undefined) }, 40, undefined, { heard: (a) => heard.push(a) });
+      await s.run((x) => ask(x, 1));
+      s.subscribe(({ phase }) => phases.push(phase));
+      u.sent = [];
+      await s.run(async (x) => { u.lose = 1; await ask(x, 2, 10, true).catch(() => undefined); if (own) await ask(x, PING); });
+      expect([heard, phases, s.answer]).toEqual([["unit 1"], [], "unit 1"]);
+      await s.run((x) => ask(x, 3)), await s.run((x) => ask(x, 4));
+      expect([heard, phases, u.sent]).toEqual([["unit 1", "unit 1"], ["ready"], [2, ...(own ? [PING] : []), PING, 3, 4]]);
+    }
+  });
+});
+
 describe("N1 a pixel screen", () => {
   it("takes areas, and says what really changed", () => {
     const p = new Pixels(320, 240);

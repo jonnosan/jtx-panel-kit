@@ -2,7 +2,9 @@
  *  last blocks rewrite the unit's update mode, or ?road=running, a unit whose original firmware answers too, that is written to while it runs and must stay on after a break
  *  (silent: as if it said nothing meanwhile). The MIDI is a pretend one that this page makes itself: the browser's is never asked. ms: between two messages or
  *  blocks; die: the unit stops answering at that block; build: the unit says it has this one; ours: ours
- *  is on it already; older: its first firmware is an older build of ours, not the maker's; knows: the route can tell that another one ran; two: a Firmware tab of the page's own, with a second route beside the first. */
+ *  is on it already; older: its first firmware is an older build of ours, not the maker's; knows: the route can tell that another one ran;
+ *  bad: every block goes in and the check at the end fails, by the plan's `finish`, or (own) by a sender's own reading back; title: the route's
+ *  own words for the step that finds the unit; two: a Firmware tab of the page's own, with a second route beside the first. */
 import { CLAIMS } from "../../example/src/claims.js";
 import { DemoUnit } from "../../example/src/demo.js";
 import { monitor, NEWEST } from "../../example/src/device.js";
@@ -12,7 +14,7 @@ import { Play } from "../../example/src/views/Play.js";
 import { INSTALL, WORDS } from "../../example/src/words.js";
 import { Firmware } from "../../src/app/Firmware.js";
 import { startPanel } from "../../src/app/panel.js";
-import { Installer } from "../../src/install/installer.js";
+import { Installer, type Route } from "../../src/install/installer.js";
 import { FakeMidi } from "../../src/testing/fakemidi.js";
 import { isUpdate, lastPartRoute, RunningUnit, runningRoute, sysexRoute } from "../routes.js";
 import "../../src/style/base.css";
@@ -46,9 +48,12 @@ const model = running ? new EitherModel(async () => midi) : new Model(async () =
 const power = (on: boolean) => { on ? box.on() : box.off(); if (unit instanceof Either) unit.original = box.runs === "original"; };
 let build: number | null = null;
 if (q.has("build")) Object.defineProperty(model, "build", { get: () => build && num("build", 0), set: (b: number | null) => void (build = b) });
-const more = { answersWhenWhole: q.has("whole") };
+const finish = async () => (q.has("bad") ? "It doesn't read back right." : null);
+const more = { answersWhenWhole: q.has("whole"), ...(q.has("title") ? { findTitle: q.get("title")! } : {}) };
+/** a sender that reads back by itself, and says how far that got */
+const readsBack = (r: Route<any>): Route<any> => (q.get("bad") !== "own" ? r : { ...r, send: async (...a) => { const end = await r.send(...a); return end.is === "failed" && end.unsound ? { ...end, confirmed: 2 } : end; } });
 const installer: Installer<any> = q.get("road") === "sysex" ? new Installer(sysexRoute(() => model.link, { waitMs: num("ms", 60), lastMs: num("ms", 60) }, more))
-  : running ? new Installer(runningRoute(() => model.link, { blockMs: num("ms", 60) }, { silent: q.has("silent"), ranOther: () => q.has("knows") })) : new Installer(lastPartRoute({ blockMs: num("ms", 60), dieAt: () => num("die", Infinity) }, more));
+  : running ? new Installer(readsBack(runningRoute(() => model.link, { blockMs: num("ms", 60), finish }, { silent: q.has("silent"), ranOther: () => q.has("knows"), ...more, answersWhenWhole: false }))) : new Installer(readsBack(lastPartRoute({ blockMs: num("ms", 60), dieAt: () => num("die", Infinity), finish }, more)));
 Object.assign(window, { __page: { heard, model, installer, box, power, plug: (on: boolean) => { if (!on) return midi.unplug("a"); midi.ins.set("a", held[0]), midi.outs.set("a", held[1]), midi.ears.forEach((e) => e({})); } } });
 // a device's own words have a unit switched off in some places: where it must stay on they may not be seen
 const OFF = "Switch it off and on";

@@ -1,6 +1,6 @@
-/** Three ways into a unit that the example doesn't have, whole, for the tests and the page tests/parts/routes.tsx: a firmware that goes as SysEx over the page's own
+/** Ways into a unit that the example doesn't have, whole, for the tests and the page tests/parts/routes.tsx: a firmware that goes as SysEx over the page's own
  *  MIDI connection to a unit that says nothing meanwhile, one whose last blocks rewrite the unit's own update mode, and one that
- *  takes blocks over MIDI while it runs, answers each, and must stay on after a break. All of it is invented. */
+ *  takes blocks over MIDI while it runs, answers each, and must stay on after a break; and a unit whose "OK" can be false (`HastyUnit`). All of it is invented. */
 import type { Link } from "../src/core/link.js";
 import { sha256 } from "../src/files/bytes.js";
 import type { Images, Route } from "../src/install/installer.js";
@@ -38,13 +38,13 @@ export const sysexRoute = (link: () => Link, { waitMs = 5, lastMs = 20 }: Unit =
 });
 
 /** Blocks with answers. The unit stops answering at block `dieAt`; from block `keepOnFrom` on it rewrites its update mode. */
-export const lastPartRoute = (o: { dieAt?: () => number; blockMs?: number; keepOnFrom?: number } = {}, more: Partial<Route<Wire>> = {}): Route<Wire> => {
-  const { dieAt = () => Infinity, blockMs = 1, keepOnFrom = PARTS - 1 } = o;
+export const lastPartRoute = (o: { dieAt?: () => number; blockMs?: number; keepOnFrom?: number; finish?: () => Promise<string | null> } = {}, more: Partial<Route<Wire>> = {}): Route<Wire> => {
+  const { dieAt = () => Infinity, blockMs = 1, keepOnFrom = PARTS - 1, finish = async () => null } = o;
   const wire = (at: number): Wire => { let n = -1; return { send: async () => { if (n >= at) throw new WireError("closed"); }, receive: async () => (await new Promise((r) => setTimeout(r, blockMs)), n++ >= at ? null : Uint8Array.of(1)), close: async () => undefined }; };
   return {
     name: "last-part-unit", blocks: () => PARTS, mostBytes: 1 << 16, images, pretendImages: images, firstWritten: 0, keepOnFrom, cant: () => null,
     open: async () => wire(dieAt()), pretend: (_way, pull) => wire(pull ? PARTS - 1 : Infinity), greet: async () => null,
-    send: (w, { bytes, sum }, watch) => sendBlocks(w, bytes, { allowed: [sum], ready: async () => null, start: Uint8Array.of(0xaa), startMs: 50, blocks: PARTS, block: (b, n) => [b.slice(n, n + 1)], blockMs: () => 50, refusal: () => null, silent: "The unit stopped answering.", firstWritten: 0, keepOnFrom, pauseMs: 0 }, watch),
+    send: (w, { bytes, sum }, watch) => sendBlocks(w, bytes, { allowed: [sum], ready: async () => null, start: Uint8Array.of(0xaa), startMs: 50, blocks: PARTS, block: (b, n) => [b.slice(n, n + 1)], blockMs: () => 50, refusal: () => null, silent: "The unit stopped answering.", firstWritten: 0, keepOnFrom, pauseMs: 0, finish }, watch),
     close: (w) => w.close(), again: "Switch it on with SHIFT held.", ...more,
   };
 };
@@ -81,13 +81,58 @@ function lineTo(u: RunningUnit, blockMs: number, goneAt = Infinity): Line {
     receive: async (ms) => { await new Promise((r) => setTimeout(r, q.length ? blockMs : Math.min(ms, 50))); whole(); return q.shift() ?? null; },
   };
 }
-export const runningRoute = (link: () => Link, { blockMs = 5, answerMs = 300 }: { blockMs?: number; answerMs?: number } = {}, more: Partial<Route<Wire>> = {}): Route<Wire> => {
+export const runningRoute = (link: () => Link, { blockMs = 5, answerMs = 300, finish = async () => null }: { blockMs?: number; answerMs?: number; finish?: () => Promise<string | null> } = {}, more: Partial<Route<Wire>> = {}): Route<Wire> => {
   const ask = async (w: Wire) => { await w.send(WHO); return (await w.receive(answerMs))?.[2] === 0x67 ? null : "The unit doesn't answer."; };
   const wire = (l: Line | null) => l && lineWire(l, isUpdate);
   return {
     name: "running-unit", midi: true, stayOn: true, blocks: () => PARTS, mostBytes: 1 << 16, images, pretendImages: images, firstWritten: 0, cant: () => null,
     open: async () => wire(link().line()), pretend: (_way, pull) => wire(lineTo(new RunningUnit(), blockMs, pull ? PARTS / 2 : Infinity))!, greet: ask,
-    send: (w, { bytes, sum }, watch) => sendBlocks(w, bytes, { allowed: [sum], ready: ask, start: WHO, startMs: answerMs, blocks: PARTS, block: (b, n) => [Uint8Array.of(0xf0, 0x7d, 0x68, n, b[n]!, 0xf7)], blockMs: () => answerMs, refusal: (a, to) => (to === "start" || a[3] === to ? null : "The unit said no."), silent: "The unit stopped answering.", firstWritten: 0, pauseMs: blockMs }, watch),
+    send: (w, { bytes, sum }, watch) => sendBlocks(w, bytes, { allowed: [sum], ready: ask, start: WHO, startMs: answerMs, blocks: PARTS, block: (b, n) => [Uint8Array.of(0xf0, 0x7d, 0x68, n, b[n]!, 0xf7)], blockMs: () => answerMs, refusal: (a, to) => (to === "start" || a[3] === to ? null : "The unit said no."), silent: "The unit stopped answering.", firstWritten: 0, pauseMs: blockMs, finish }, watch),
     close: (w) => w.close(), again: "Keep the unit switched on.", ...more,
   };
 };
+
+/** Messages in a block of the next one. */
+export const PIECES = 4;
+export const piece = (block: number, n: number, b: number) => Uint8Array.of(0xf0, 0x7d, 0x70, block, n, b, 0xf7);
+/** A unit that says OK to a block of four messages also when one of them was lost: then it has written nothing, and says it at once. A block that it writes takes
+ *  it much longer, and that is all that tells the two apart. */
+export class HastyUnit {
+  static readonly WRITE_MS = 75;
+  static readonly FALSE_MS = 3;
+  readonly flash = new Map<number, number[]>();
+  falseOks = 0;
+  private got = new Map<number, number>();
+  /** `lost`: this message never arrives. `reply`: an answer, `ms` from now */
+  constructor(private readonly o: { lost?(m: Uint8Array): boolean; reply(ms: number, answer: number[], isFalse: boolean): void }) {}
+  hears(m: Uint8Array) {
+    if (m[2] !== 0x70 || this.o.lost?.(m)) return;
+    this.got.set(m[4]!, m[5]!);
+    if (m[4] !== PIECES - 1) return;
+    const whole = this.got.size === PIECES;
+    if (whole) this.flash.set(m[3]!, Array.from({ length: PIECES }, (_, i) => this.got.get(i)!));
+    else this.falseOks++;
+    this.got.clear();
+    this.o.reply(whole ? HastyUnit.WRITE_MS : HastyUnit.FALSE_MS, [0xf0, 0x7d, 0x71, m[3]!, 0xf7], !whole);
+  }
+}
+/** A sender for it. How soon a false OK comes is measured first, with a block that is short of a message on purpose; an OK that comes about as soon is
+ *  none, and the block goes out again. Returns the blocks that went out more than once. */
+export async function sendToHasty(line: Line, blocks: readonly (readonly number[])[]): Promise<number[]> {
+  const send = async (block: number, from = 0) => {
+    for (let i = from; i < PIECES - 1; i++) line.send(piece(block, i, blocks[block]![i]!));
+    line.drain();
+    const at = performance.now();
+    line.send(piece(block, PIECES - 1, blocks[block]![PIECES - 1]!));
+    const got = await line.receive(1000);
+    if (got?.m[2] !== 0x71 || got.m[3] !== block) throw new Error("no answer");
+    return got.at - at;
+  };
+  const soon = await send(0, 1), again: number[] = [];
+  for (let b = 0; b < blocks.length; b++)
+    for (let tries = 0; (await send(b)) <= soon + 25; ) {
+      again.push(b);
+      if (++tries > 2) throw new Error(`block ${b} doesn't go in`);
+    }
+  return again;
+}

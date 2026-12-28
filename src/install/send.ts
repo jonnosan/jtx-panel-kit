@@ -23,6 +23,9 @@ export type Outcome =
       stopped: boolean;
       /** the unit may be rewriting its own update mode: its power must stay on */
       keepOn?: boolean;
+      /** Everything went in, but a check at the end failed: what the unit holds was read back wrong, or it said no (`BlockPlan.finish`). The page then doesn't
+       *  call the new firmware complete, whatever `confirmed` says. A sender of a page's own that reads back sets it too */
+      unsound?: boolean;
       why: string;
     };
 export interface Watch {
@@ -57,7 +60,7 @@ export interface BlockPlan {
   /** the start message already makes the unit erase, so whatever goes wrong from there on has written */
   startWrites?: boolean;
   /** After every block was taken: what ends the update (a last message, a look for answers too many). null: it ended well, else why not. The
-   *  outcome then says that all blocks were confirmed */
+   *  outcome then says that all blocks were confirmed, and that they can't be trusted (`unsound`). If it throws, only that the end broke off */
   finish?(w: Wire): Promise<string | null>;
   /** null: the unit took it. Else why not, in words. `to`: the block it answers, or the start */
   refusal(answer: Uint8Array, to: number | "start"): string | null;
@@ -73,9 +76,9 @@ export async function sendBlocks(w: Wire, given: Uint8Array, p: BlockPlan, { beg
   const image = await checked(given, p.allowed);
   if (!image) return failed(NOT_OURS);
   let sent = 0, confirmed = 0, begun = false;
-  const end = (why: string, stopped = false) => {
+  const end = (why: string, stopped = false, unsound = false) => {
     const keepOn = p.keepOnFrom !== undefined && sent > p.keepOnFrom && confirmed < p.blocks;
-    return failed(why, { confirmed, written: sent > p.firstWritten || (begun && !!p.startWrites), stopped, ...(keepOn ? { keepOn } : {}) });
+    return failed(why, { confirmed, written: sent > p.firstWritten || (begun && !!p.startWrites), stopped, ...(keepOn ? { keepOn } : {}), ...(unsound ? { unsound } : {}) });
   };
   const answer = async (ms: number, to: number | "start") => {
     const a = await w.receive(ms);
@@ -104,7 +107,7 @@ export async function sendBlocks(w: Wire, given: Uint8Array, p: BlockPlan, { beg
       await rest();
     }
     const ended = await p.finish?.(w);
-    return ended ? end(ended) : { is: "done" };
+    return ended ? end(ended, false, true) : { is: "done" };
   } catch (e) {
     if (e instanceof WireError) return end(e.message);
     throw e;

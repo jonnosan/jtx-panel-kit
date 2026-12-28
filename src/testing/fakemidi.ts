@@ -2,7 +2,7 @@ import type { MidiAccessLike, MidiInputLike, MidiMessageLike, MidiOutputLike } f
 
 /** A browser's MIDI, by hand: ports can be plugged, unplugged and made to refuse to open. */
 export class FakeMidi implements MidiAccessLike {
-  /** `at`: the time the browser says it came */
+  /** `at`: the time the browser says it came (its `timeStamp`), for a page that gets round to it later */
   ins = new Map<string, MidiInputLike & { state: string; feed(d: number[], at?: number): void }>();
   outs = new Map<string, MidiOutputLike & { state: string; got: { d: number[]; at?: number }[]; refuse: boolean }>();
   ears = new Set<(e: unknown) => void>();

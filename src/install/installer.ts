@@ -79,6 +79,11 @@ export interface Route<U> {
   goneIsOff?: boolean;
   /** how to get back into update mode, as a sentence */
   again: string;
+  /** the title of the step `find`. Left out: "Update mode", or with `stayOn` "Find the unit" */
+  findTitle?: string;
+  /** the button that leads there after an install that broke off. Left out: "Back to update mode", with `stayOn` "Back to finding the unit", and where
+   *  `findTitle` is given, back to that */
+  backLabel?: string;
   /** steps of the device's own, each before one of the usual ones */
   more?: readonly { before: StepId; step: WalkStep; lacks?(): readonly string[] }[];
 }
@@ -145,6 +150,14 @@ export class Installer<U = unknown> {
       if (this.found && !this.practice) this.lost();
       if (this.needsOff && route.goneIsOff && !this.sending) this.wasOff();
     });
+  }
+  /** The title of the step `find`, and the button that leads back to it (`Route.findTitle`, `Route.backLabel`). */
+  get findTitle() {
+    return this.route.findTitle ?? (this.route.stayOn ? "Find the unit" : "Update mode");
+  }
+  get backLabel() {
+    const { backLabel, findTitle, stayOn } = this.route;
+    return backLabel ?? (findTitle ? `Back to "${findTitle}"` : stayOn ? "Back to finding the unit" : "Back to update mode");
   }
   /** The connection that must not change, or send anything, while a unit is written to. Once; a page made of app/panel or app/Firmware has it. */
   tie(link: Link) {
@@ -271,7 +284,7 @@ export class Installer<U = unknown> {
       : job.held ? [practice ? "the pretend unit's power must stay on" : "the unit's power must stay on, as the Firmware tab says", real]
       : job.elsewhere ? ["another tab of this page is writing a firmware", true]
       : job.warns ? ["a unit's power must stay on, as the Firmware tab says", true]
-      : real && (this.looking || this.found) ? [`the Firmware tab keeps the unit for the install. To let go of it, go back there to a step before "${this.route.stayOn ? "Find the unit" : "Update mode"}"`, false] : null;
+      : real && (this.looking || this.found) ? [`the Firmware tab keeps the unit for the install. To let go of it, go back there to a step before "${this.findTitle}"`, false] : null;
     const stay = this.mustStay;
     if (stay) this.staying ??= l.keepOn(STAY);
     const is = hold ? hold.join() : "";
@@ -437,7 +450,7 @@ export class Installer<U = unknown> {
     try {
       if (midi) await this.hushing?.still; // nothing of the page's own may fall into the firmware
       const unit = this.practice ? route.pretend(this.way, this.pull) : await route.open(() => turn === this.turn && this.lost());
-      if (!unit) this.said = { text: midi ? (this.link?.cantStream ?? "The MIDI ports can't be used.") : "No unit was chosen. If the list was empty, the unit isn't in its update mode yet.", bad: true };
+      if (!unit) this.said = { text: midi ? (this.link?.cantStream ?? "The MIDI ports can't be used.") : `No unit was chosen. If the list was empty, ${route.stayOn ? "look at the unit's cable, and whether it is switched on" : "the unit isn't in its update mode yet"}.`, bad: true };
       // while the browser's list was open another tab's install may have begun, and broken off
       else if (this.mustGo) void Promise.resolve(route.close(unit)).catch(() => undefined), (this.said = { text: SWITCH_OFF, bad: true });
       else {

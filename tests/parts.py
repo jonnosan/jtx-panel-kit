@@ -474,7 +474,7 @@ with sync_playwright() as pw:
     steps(q)
     q.click("#fw-find")
     q.wait_for_selector("#fw-found")
-    check("found, and nothing said of an update mode", "update mode" in q.inner_text(".steps"), False)
+    check("found, and nothing said of an update mode", ("Find the unit" in q.inner_text("#step-find"), "update mode" in q.inner_text(".steps").lower()), (True, False))
     q.click("#next")
     check("what must not be touched, and until when", ("until this page says" in q.inner_text("#fw-hands"), "started again" in q.inner_text("#step")), (True, False))
     q.click("#send")
@@ -516,6 +516,7 @@ with sync_playwright() as pw:
     q.evaluate("window.__page.plug(false)")
     q.wait_for_selector("#fw-failed")
     check("leave it on, and send again; its owner needn't say how it ended", ("Leave the unit on, and send the file again" in q.inner_text("#fw-stay-on"), "display stays dark" in q.inner_text("#fw-off-anyway"), see(q, "#keep-on"), see(q, "#troubles")), (True, True, False, False))
+    check("the button leads back to the unit, not to an update mode", q.inner_text("#fw-again"), "Back to finding the unit")
     q.screenshot(path=str(SHOTS / "routes-stay-on.png"), full_page=True)
 
     def everywhere(q, who):
@@ -586,6 +587,8 @@ with sync_playwright() as pw:
     q.click("#fw-midi")
     until(q, "!document.querySelector('#fw-find').disabled")
     q.click("#fw-find")
+    q.wait_for_selector("#fw-found")
+    check("it can't be heard, and that it runs isn't called its update mode", ("can't hear" in q.inner_text("#fw-found"), "update mode" in q.inner_text("#fw-found")), (True, False))
     q.click("#next")
     q.click("#send")
     q.wait_for_selector("#send-state .good")
@@ -704,6 +707,22 @@ with sync_playwright() as pw:
     q.wait_for_selector("#fw-answer.good")
     check("where the other firmware answered in between, nobody is asked", see(q, "#fw-restarted"), False)
     q.context.close()
+
+    print("every block is in, and the check at the end fails")
+    for name, more, says in (("last", "", "may not start until"), ("last", "=own", "may not start until"), ("running", "", "Leave the unit on"), ("running", "=own", "Leave the unit on")):
+        q = road(f"road={name}&ms=5&title=Say%20hello&bad{more}")
+        steps(q)
+        if see(q, "#fw-midi"):
+            q.click("#fw-midi")
+        until(q, "!document.querySelector('#fw-find').disabled")
+        q.click("#fw-find")
+        q.click("#next")
+        q.click("#send")
+        q.wait_for_selector("#fw-failed")
+        t = q.inner_text("#fw-failed")
+        check(f"{name}{more}: it isn't called complete, nor is it said to have stopped", ("can't be trusted" in t, says in t, "complete" in t or "only the end" in t, "It stopped after" in t), (True, True, False, False))
+        check("  the route's own words for the step and the way back", ("Say hello" in q.inner_text("#step-find"), q.inner_text("#fw-again")), (True, 'Back to "Say hello"'))
+        q.context.close()
 
     print("two routes on one page")
     q = road("road=running&ms=60&two")

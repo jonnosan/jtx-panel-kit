@@ -101,7 +101,7 @@ export interface InstallWords {
     /** for a unit whose power must stay on after some failures (`keepOnFrom`): what to wait and look for */
     held?: { why: Text; well: string; else: string };
   };
-  /** list items for an install that broke off after the unit had changed: what the owner sees, and does before going back to update mode */
+  /** list items for an install that broke off after the unit had changed: what the owner sees, and does before the unit is looked for again */
   broken?: readonly Text[];
   /** what the unit itself must show when it took: list items. One that had our firmware before answers even if this install never went in */
   took: readonly Text[];

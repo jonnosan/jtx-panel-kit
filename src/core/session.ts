@@ -12,6 +12,10 @@
  *  A job that also sends by itself (`port.send`) must ask `line()` before each message. What goes out beside the session, as a
  *  firmware does (`MidiPorts.stream`), isn't touched by any of this: that stream ends at the first break and doesn't come back.
  *
+ *  A `soft` request without an answer makes the session doubtful like any other, though it stays "ready": the next job begins with the ping, "ready" is
+ *  told once more, and `heard` too, with the answer of the same unit, also if the job sent a ping of its own after the miss. So a page must not take
+ *  `heard` for a new unit, and clear there what it knew: compare the answer with the one before. A unit that went is told with null.
+ *
  *  `busy` (busy.ts) says why the unit can't take everything now: controls are refused while a reason holds them, polling and
  *  `held` jobs wait while a reason holds polling. With `ownOnly` (a unit that must hear nothing but the job) every job waits
  *  then but a long job's own (`job`). A job that may not run now but was taken from the queue before the reason began waits
@@ -42,7 +46,8 @@ export class Refused extends Error {
 
 /** Send one message and wait for the reply that `match` accepts; others are ignored. `ms`: this one's time-out. `soft`: a miss
  *  only rejects, the session doesn't go silent. For a caller that clears the line itself before anything else goes out: it must
- *  follow a soft miss with a ping of its own, not soft (a lost reply among many reads is then no broken connection). */
+ *  follow a soft miss with a ping of its own, not soft (a lost reply among many reads is then no broken connection). The next job begins
+ *  with the session's ping all the same, and `heard` is told again (see the top of this file). */
 export type Exchange = <T>(message: Uint8Array, match: (m: Uint8Array) => T | undefined, ms?: number, soft?: boolean) => Promise<T>;
 export type Phase = "checking" | "ready" | "silent" | "unplugged" | "closed";
 export interface Status {
@@ -109,7 +114,8 @@ export class Session<A = unknown> {
     private readonly timeoutMs = 300,
     private readonly now: () => number = () => performance.now(),
     /** `ownOnly`: while a reason holds polls, only a long job's own work runs (without it, every job but polling and `held`) */
-    /** `heard`: told of `answer` each time a ping is answered, and with null when it goes. (A job that pings by itself has its own
+    /** `heard`: told of `answer` each time a ping is answered, also when the same unit was there all along (after any miss, a `soft` one too): don't clear
+     *  there what the page knew. With null when it goes. (A job that pings by itself has its own
      *  answer in hand: it isn't told here) */
     private readonly o: { refused?: ReadonlyMap<number, string>; ownOnly?: boolean; heard?(answer: NonNullable<A> | null): void } = {},
   ) {

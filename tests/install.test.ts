@@ -242,8 +242,10 @@ describe("a unit that erases at the start, and must be told that it is over", ()
     expect(ends).toBe(1);
     await sendBlocks(unit({ at: 3, is: "silent" }).wire, image, await plan({ finish }));
     expect(ends).toBe(1);
-    expect(await sendBlocks(unit().wire, image, await plan({ finish: async () => "One answer too many." }))).toMatchObject({ is: "failed", confirmed: BLOCKS, written: true, why: "One answer too many." });
-    expect(await sendBlocks(unit().wire, image, await plan({ finish: async () => { throw new WireError("gone"); } }))).toMatchObject({ is: "failed", confirmed: BLOCKS, written: true, why: "gone" });
+    expect(await sendBlocks(unit().wire, image, await plan({ finish: async () => "One answer too many." }))).toMatchObject({ is: "failed", confirmed: BLOCKS, written: true, why: "One answer too many.", unsound: true });
+    const gone = await sendBlocks(unit().wire, image, await plan({ finish: async () => { throw new WireError("gone"); } }));
+    expect(gone).toMatchObject({ is: "failed", confirmed: BLOCKS, written: true, why: "gone" });
+    expect(gone).not.toHaveProperty("unsound"); // nothing said that it isn't right
   });
 });
 

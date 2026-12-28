@@ -1,6 +1,6 @@
 /** The installer on every kind of route, beside a Link that another part of the page works with: what may touch the unit meanwhile, and what a reload, another
  *  tab or a browser that keeps nothing leaves of an install. */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Link } from "../src/core/link.js";
 import { Log } from "../src/core/log.js";
 import { Poller } from "../src/core/poller.js";
@@ -8,7 +8,7 @@ import { NoAnswer, PortBack, Session } from "../src/core/session.js";
 import { Installer, type Route, type Way } from "../src/install/installer.js";
 import { lineWire, openUsb, type UsbDeviceLike, WireError } from "../src/install/wire.js";
 import { FakeMidi } from "../src/testing/fakemidi.js";
-import { isUpdate, lastPartRoute, message, PARTS, RunningUnit, runningRoute, sysexRoute } from "./routes.js";
+import { HastyUnit, isUpdate, lastPartRoute, message, PARTS, PIECES, RunningUnit, runningRoute, sendToHasty, sysexRoute } from "./routes.js";
 
 const store = new Map<string, string>(), tabs = new Set<(e: unknown) => void>();
 const g = globalThis as unknown as Record<string, unknown>, was: Record<string, PropertyDescriptor | undefined> = {};
@@ -771,6 +771,14 @@ describe("a unit that takes its firmware while it runs, and must stay on after a
       expect([a.mustStay, r.link.powerOn, a.walk.at, a.said]).toEqual([false, null, "choose", { text: expect.stringContaining("finished since"), bad: false }]);
     }
   });
+  it("nothing leads towards switching it off: the step, the way back to it and a unit that wasn't found are named without an update mode", async () => {
+    const r = rig(), f = await installer(runningRoute(() => r.link), r.link);
+    await r.connect(), await toSend(f);
+    expect([f.findTitle, f.backLabel, r.link.holds]).toEqual(["Find the unit", "Back to finding the unit", expect.stringContaining('a step before "Find the unit"')]);
+    const usb = await installer(runningRoute(() => r.link, {}, { midi: false, open: async () => null }));
+    await toFind(usb), await usb.find();
+    expect([usb.found, usb.said?.text]).toEqual([false, expect.stringMatching(/^No unit was chosen\. (?!.*update mode)/)]);
+  });
   it("on the pretend unit nothing is kept, and in a browser that keeps nothing the page still knows", async () => {
     const r = rig(), f = await installer(runningRoute(() => r.link), r.link);
     await toFind(f, "on", true), f.pull = true, await f.find(), f.next(), await f.send();
@@ -779,6 +787,21 @@ describe("a unit that takes its firmware while it runs, and must stay on after a
     const q = rig(), g = await installer(runningRoute(() => q.link), q.link);
     await q.connect(), await toSend(g), q.cut.at = 1, await g.send();
     expect([g.mustStay, q.link.powerOn]).toEqual([true, stays]);
+  });
+});
+
+describe("the step that finds the unit", () => {
+  it("has the words it always had, or the route's own, also where the page says what holds the unit", async () => {
+    const { link, connect } = page(), named = (more: Partial<Route<any>>) => installer(sysexRoute(() => link, {}, more), link), names = (f: Installer<any>) => [f.findTitle, f.backLabel];
+    await connect();
+    const f = await named({ findTitle: "Say hello" });
+    await toFind(f), await f.find();
+    expect(link.holds).toContain('a step before "Say hello"');
+    f.go("file");
+    expect([names(f), names(await named({ findTitle: "Say hello", backLabel: "Once more" })), names(await named({}))]).toEqual([["Say hello", 'Back to "Say hello"'], ["Say hello", "Once more"], ["Update mode", "Back to update mode"]]);
+    const usb = await installer(lastPartRoute({}, { open: async () => null }));
+    await toFind(usb), await usb.find();
+    expect(usb.said?.text).toBe("No unit was chosen. If the list was empty, the unit isn't in its update mode yet.");
   });
 });
 
@@ -835,5 +858,24 @@ describe("a line that hears what the unit answers", () => {
     midi.unplug("a");
     await expect(w.send(Uint8Array.of(0xf0, 1, 0xf7))).rejects.toBeInstanceOf(WireError);
     await expect(w.receive(5)).rejects.toBeInstanceOf(WireError);
+  });
+  it("a false OK that a busy page got round to 40 ms late doesn't pass for a real write: the block goes in again", async () => {
+    const { line, midi } = await rig(), blocks = Array.from({ length: 5 }, (_, b) => Array.from({ length: PIECES }, (_, i) => b * 10 + i));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      let lost = 1, trial = true;
+      const u = new HastyUnit({
+        lost: (m) => m[3] === 3 && m[4] === 2 && lost-- > 0,
+        // the browser has it on time; the page is busy whenever a false one comes, but for the trial's
+        reply: (ms, answer, isFalse) => { const at = performance.now() + ms, late = isFalse && !trial ? 40 : 0; trial = false; setTimeout(() => midi.ins.get("a")!.feed(answer, at), ms + late); },
+      });
+      midi.outs.get("a")!.send = (d) => void setTimeout(() => u.hears(Uint8Array.from(d)), 0);
+      let end: unknown = null;
+      void sendToHasty(line, blocks).then((again) => (end = again), (e: unknown) => (end = e));
+      for (let i = 0; i < 2000 && !end; i++) await vi.advanceTimersByTimeAsync(1);
+      expect([end, u.falseOks, [...u.flash.values()]]).toEqual([[3], 2, blocks]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
