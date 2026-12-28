@@ -19,7 +19,7 @@
  *      ]);
  *
  *  A loader is for one connection: make a new one with each session, and what was known of the old unit goes with the old one. For a port that goes and
- *  comes back, or a unit that may have been switched off, call `forget()`. Storing in the unit is the same kind of job, with steps that change nothing in the chip. */
+ *  comes back, or a unit that may have been switched off, call `forget()`, also while a job runs: the step under way then can't say any more what it left. Storing in the unit is the same kind of job, with steps that change nothing in the chip. */
 import { tellAll } from "../core/port.js";
 import { NoAnswer, PortBack, Refused } from "../core/session.js";
 
@@ -117,6 +117,8 @@ export class Loader<X> {
   /** the job under way, or null */
   now: Progress | null = null;
   private was: Runs = UNKNOWN;
+  /** counts what the device said by `know` and `forget`: what it says while a step runs is newer than what the step was to leave */
+  private word = 0;
   private stopping = new AbortController();
   constructor(private readonly o: LoaderOptions<X>) {}
 
@@ -125,6 +127,7 @@ export class Loader<X> {
   }
   /** The device found out by itself (the unit says which program it plays), or remembers it from an earlier visit. */
   know(runs: Runs) {
+    this.word++;
     this.was = this.runs = runs;
     this.tell();
   }
@@ -182,9 +185,10 @@ export class Loader<X> {
             step++;
             firm ||= !!s.firm || s.leaves?.is === "ours";
             show({ words: s.words, done: 0, of: 0, share: before / all, canStop: !firm });
+            const { word } = this;
             if (s.leaves) this.runs = UNKNOWN;
             await s.run(c);
-            if (s.leaves) this.runs = s.leaves;
+            if (s.leaves && word === this.word) this.runs = s.leaves;
             before += s.weight ?? 1;
           }
         } catch (e) {
@@ -192,13 +196,14 @@ export class Loader<X> {
           show({ canStop: false, back: true });
           for (const u of undos) {
             show({ words: u.words, done: 0, of: 0 });
+            const { word } = this;
             if (u.leaves) this.runs = UNKNOWN;
             try {
               await u.run(back).catch((again: unknown) => {
                 if (!(again instanceof PortBack) || !this.o.ping) throw again;
                 return this.o.ping(x).then(() => u.run(back));
               });
-              if (u.leaves) this.runs = u.leaves;
+              if (u.leaves && word === this.word) this.runs = u.leaves;
             } catch (error) {
               left.push({ words: u.words, error });
             }

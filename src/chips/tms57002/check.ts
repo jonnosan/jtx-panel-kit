@@ -78,6 +78,8 @@ export function checkProgram(words: ArrayLike<number>, board: Board, lines: read
     say(errors, "bioz", `it must branch to the program's idle, ${hex(idle)}: with another target the chip never waits for the next sample`, bioz);
   }
   const body = Math.max(0, ending ? bioz : idle - 4); // with a bad ending its last lines say nothing more
+  const last = ending && body ? decodeWord(word(body - 1)) : null;
+  if (last?.ops[0]?.text === "rptk %i" && last.imm) say(errors, "repeat", "it repeats the instruction after it, which is the first one of the ending: put another instruction between them", body - 1);
 
   // instruction by instruction, in program order (a branch doesn't change what is found)
   const reads = new Set<number>(), stored = new Set<number>(), used = new Set<number>(), delay: { at: number; name: string }[] = [];

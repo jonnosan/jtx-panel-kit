@@ -376,6 +376,10 @@ it("nothing in the kit writes tabIndex on an SVG element: Preact drops it there,
   expect(readFileSync("src/view/Panel.tsx", "utf8")).not.toContain("tabIndex");
 });
 
+it("a page's tests get time: on the machine that publishes, one at its limit would keep the page from going out", () => {
+  expect(panel(import.meta.url).test?.testTimeout).toBeGreaterThanOrEqual(60_000);
+});
+
 describe("files at fixed addresses", () => {
   const dir = mkdtempSync(join(tmpdir(), "kit-files-")), here = pathToFileURL(`${dir}/vite.config.ts`).href;
   mkdirSync(`${dir}/dsp`);

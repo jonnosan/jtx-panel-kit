@@ -74,6 +74,10 @@ describe("the checks", () => {
     expect(errors(prog("lpc c(10)"))).toEqual(["host"]);
     expect(errors(prog("nop\n".repeat(251)))).toEqual([]);
     expect(errors(prog("rptk ff\nnop"))).toEqual(["too-long"]);
+    // what an rptk repeats must not be the ending; "rptk 00" repeats nothing
+    expect(errors(prog("lacc c(10)\nrptk 05"))).toEqual(["repeat"]);
+    expect(check(prog("lacc c(10)\nrptk 05")).errors[0]).toMatchObject({ index: 1, line: 4 });
+    expect([errors(prog("lacc c(10)\nrptk 05\nnop")), errors(prog("lacc c(10)\nrptk 00"))]).toEqual([[], []]);
     expect(thrown(() => check(prog("nop\n".repeat(252)))).message).toMatch(/^line 260: the program has 257 instructions/);
     expect(check(prog("lacc c(10)\nidle")).errors[0]).toMatchObject({ code: "idle", index: 1, line: 4 });
   });

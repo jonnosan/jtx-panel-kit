@@ -122,6 +122,17 @@ describe("the loader", () => {
     await loader.do("x", [{ words: "one", run: async (c) => { loader.forget(); throw new LoadFault("Refused.", c.was); } }]);
     expect(loader.runs).toEqual(UNKNOWN);
   });
+  it("what the device says while the switch-over or the way back is under way counts more than what the step was to leave", async () => {
+    const ours = { is: "ours", id: "a", name: "A" } as const, loader = new Loader<null>({ job: (_, fn) => fn(null) });
+    expect((await loader.do("x", [{ words: "go", leaves: ours, run: async () => loader.forget() }])).is).toBe("done");
+    expect(loader.runs).toEqual(UNKNOWN);
+    await loader.do("x", [{ words: "go", leaves: ours, run: async () => loader.know(STOCK) }]);
+    expect(loader.runs).toEqual(STOCK);
+    await loader.do("x", [{ words: "go", leaves: ours, run: async () => undefined }]);
+    expect(loader.runs).toEqual(ours);
+    await loader.do("x", [{ words: "go", run: async (c) => { c.undo({ words: "back", leaves: STOCK, run: async () => loader.forget() }); throw new Error("Boom"); } }]);
+    expect(loader.runs).toEqual(UNKNOWN);
+  });
   it("a fault in the page's drawing doesn't break a job off", async () => {
     const loader = new Loader<null>({ job: (_, fn) => fn(null), tell: () => { throw new Error("drawing"); } }), was = process.listeners("uncaughtException");
     process.removeAllListeners("uncaughtException");

@@ -79,7 +79,8 @@ export function panel(here, { policy = POLICY, notices = "./THIRD-PARTY.md", dem
     oxc: { jsx: { runtime: "automatic", importSource: "preact" } },
     worker: { format: "es" },
     build: { target: "es2022", outDir: demoOnly ? "dist/demo-parts" : "dist", emptyOutDir: true, sourcemap: false, assetsInlineLimit: 0, modulePreload: { polyfill: false } },
-    test: { include: ["tests/**/*.test.{ts,tsx}"], environment: "node" },
+    // the machine that publishes a page is slower than its owner's: a test at its time limit there would keep the page from going out
+    test: { include: ["tests/**/*.test.{ts,tsx}"], environment: "node", testTimeout: 120_000 },
   };
 }
 
