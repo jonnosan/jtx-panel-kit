@@ -1,7 +1,8 @@
 /** The example's page with another road into the unit (tests/routes.ts), for tests/parts.py: ?road=sysex over the page's own MIDI connection, ?road=last, where the
  *  last blocks rewrite the unit's update mode, or ?road=running, a unit whose original firmware answers too, that is written to while it runs and must stay on after a break
  *  (silent: as if it said nothing meanwhile). The MIDI is a pretend one that this page makes itself: the browser's is never asked. ms: between two messages or
- *  blocks; die: the unit stops answering at that block; build: the unit says it has this one. */
+ *  blocks; die: the unit stops answering at that block; build: the unit says it has this one; ours: ours
+ *  is on it already; two: a Firmware tab of the page's own, with a second route beside the first. */
 import { CLAIMS } from "../../example/src/claims.js";
 import { DemoUnit } from "../../example/src/demo.js";
 import { monitor, NEWEST } from "../../example/src/device.js";
@@ -9,6 +10,7 @@ import { Model } from "../../example/src/model.js";
 import { AtTheUnit, Front, Under } from "../../example/src/views/Front.js";
 import { Play } from "../../example/src/views/Play.js";
 import { INSTALL, WORDS } from "../../example/src/words.js";
+import { Firmware } from "../../src/app/Firmware.js";
 import { startPanel } from "../../src/app/panel.js";
 import { Installer } from "../../src/install/installer.js";
 import { FakeMidi } from "../../src/testing/fakemidi.js";
@@ -37,6 +39,7 @@ const out = midi.outs.get("a")!, held = [midi.ins.get("a")!, out] as const;
 out.send = (m) => (heard.push([...m].map((b) => b.toString(16).padStart(2, "0")).join("")), isUpdate(m) ? void setTimeout(() => { const a = box.hears(m); if (a) held[0].feed(a); }, 1) : box.runs === "original" || box.runs === "ours" ? unit.send(Uint8Array.from(m)) : undefined);
 unit.listen((m) => held[0].feed([...m]));
 unit.start();
+if (q.has("ours")) (box.runs = "ours"), box.flash.forEach((_, i) => (box.flash[i] = (i * 5 + 1) & 127)), unit instanceof Either && (unit.original = false);
 const model = running ? new EitherModel(async () => midi) : new Model(async () => midi);
 /** its owner's hand on its switch */
 const power = (on: boolean) => { on ? box.on() : box.off(); if (unit instanceof Either) unit.original = box.runs === "original"; };
@@ -51,4 +54,6 @@ const OFF = "Switch it off and on";
 const words = !running ? WORDS : { ...WORDS, originalAnswers: true, play: "Meters", causes: [<><b>Has it hung?</b> {OFF}.</>, "Is it switched on?"] };
 const install = !running ? INSTALL : { ...INSTALL, find: ["The unit can stay as it is, switched on."], broken: ["Look at its cables."], took: [`${OFF}. Its display shows 1.0+ for a second.`], tookBack: <p>{OFF}. Its display shows 1.0.</p>, troubles: [["Nothing", OFF]] as const,
   sending: { ...INSTALL.sending, done: `Everything is written. ${OFF}.`, offAnyway: "If it was switched off all the same and its display stays dark, it is in its update mode: do these steps again." } };
-startPanel({ model, words, claims: CLAIMS, repo: "jonnosan/example-panel", build: "test", Front, Under, Play, AtTheUnit, brief: (m) => m.face?.text ?? "", install: { installer, words: install, claims: CLAIMS } });
+const second = new Installer(lastPartRoute());
+const Two = () => <>{[installer, second].map((f, i) => <div id={`route-${i}`} key={i}><Firmware m={model} f={f} w={{ ...install, troubles: [["Nothing", OFF]] }} claims={CLAIMS} device="Example Box" report={() => ({ repo: "jonnosan/example-panel", page: "test", firmware: "" })} source="#" /></div>)}</>;
+startPanel({ ...(q.has("two") ? { Firmware: Two } : {}), model, words, claims: CLAIMS, repo: "jonnosan/example-panel", build: "test", Front, Under, Play, AtTheUnit, brief: (m) => m.face?.text ?? "", install: { installer, words: install, claims: CLAIMS } });

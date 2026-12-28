@@ -9,7 +9,7 @@ export interface Line {
   send(m: Uint8Array): void;
   /** why what was sent, or its answer, may not have arrived, or null. It stays so, also if the port comes back */
   lost(): string | null;
-  /** The next message, whatever it is, and when it came (`performance.now()`): the time tells an answer to this from one that is late. Null: none within
+  /** The next message, whatever it is, and when it came by the browser's word (`performance.now()`), not when a busy page got round to it: the time tells an answer to this from one that is late. Null: none within
    *  `ms`. Rejects as soon as the port has gone, also if something had come before. One at a time */
   receive(ms: number): Promise<{ at: number; m: Uint8Array } | null>;
   /** what has come and wasn't read is thrown away */
@@ -24,7 +24,7 @@ export function lineOver(ports: MidiPorts, to: Pick<Line, "send" | "lost"> = por
   let wake: (() => void) | null = null;
   const offs = [
     ports.port.listen((m) => {
-      q.push({ at: performance.now(), m });
+      q.push({ at: ports.cameAt, m });
       if (q.length > MOST) q.shift();
       wake?.();
     }),

@@ -678,6 +678,57 @@ describe("a unit that takes its firmware while it runs, and must stay on after a
     r.u.off(), r.u.on();
     expect([f.job.state.is, r.u.runs, f.mustStay]).toEqual(["done", "ours", false]);
   });
+  it("ours over ours: its answer proves nothing until the unit was off and on, by its owner's word or because the other firmware answered in between", async () => {
+    const r = rig(), f = await installer(runningRoute(() => r.link), r.link);
+    r.u.runs = "ours";
+    const install = async (way: Way) => { await toSend(f, way), await f.send(), expect(f.job.state.is).toBe("done"), f.next(), f.ask(); };
+    await r.connect(), await install("on");
+    f.hears(true);
+    expect([f.proof(null), f.proof(true), f.proof(false)]).toEqual([null, "before", "other"]);
+    f.restarted();
+    expect(f.proof(true)).toBe("yes");
+    await install("on"); // the word was of the install before
+    expect(f.proof(true)).toBe("before");
+    await install("off");
+    f.hears(true), expect([f.proof(true), f.proof(false)]).toEqual(["other", "before"]);
+    f.hears(null), f.hears(false);
+    expect(f.proof(false)).toBe("yes");
+    f.begin("on", true);
+    expect(f.proof(true)).toBe("yes"); // the pretend unit is started anew
+  });
+  it("a unit that stays silent: which way it went is known after a reload, whatever is chosen on the page, until it has answered for it", async () => {
+    const r = rig(), silent = { silent: true }, f = await installer(runningRoute(() => r.link, {}, silent), r.link);
+    await r.connect(), await toSend(f, "off"), await f.send();
+    expect([f.job.unasked, store.get("running-unit:way")]).toEqual([true, "off"]);
+    f.begin("on");
+    expect([f.way, f.proof(true), f.proof(false)]).toEqual(["on", "other", "before"]);
+    const g = await installer(runningRoute(() => r.link, {}, silent));
+    expect([g.way, g.proof(true), g.proof(false)]).toEqual(["on", "other", "before"]);
+    g.restarted();
+    expect([g.proof(true), g.proof(false)]).toEqual(["other", "yes"]);
+    expect([await g.runs(), g.job.unasked, store.has("running-unit:way")]).toEqual([true, false, false]);
+    store.set("running-unit:half-written", "sent"); // from a page that kept no way
+    expect((await installer(runningRoute(() => r.link, {}, silent))).proof(true)).toBe(null);
+  });
+  it("the tab where it broke off says no more to leave it on, once it was finished in another tab or some other way", async () => {
+    for (const how of ["tab", "word"]) {
+      store.clear();
+      const r = rig(), a = await installer(runningRoute(() => r.link), r.link);
+      await r.connect(), await toSend(a), r.cut.at = 2, await a.send();
+      expect(a.job.state.is).toBe("failed");
+      if (how === "word") await a.runs(true);
+      else {
+        r.link.stop(), await r.plug(true);
+        const q = page(undefined, r.midi), b = await installer(runningRoute(() => q.link), q.link);
+        await q.connect(), await toSend(b);
+        expect(a.job.state.is, "not before").toBe("failed");
+        await b.send(), expect(b.job.state.is).toBe("done");
+      }
+      await until(() => a.job.state.is === "none"), await wait(20);
+      await until(() => !r.link.powerOn); // here a tab hears its own word too, and takes itself for another one for a second
+      expect([a.mustStay, r.link.powerOn, a.walk.at, a.said]).toEqual([false, null, "choose", { text: expect.stringContaining("finished since"), bad: false }]);
+    }
+  });
   it("on the pretend unit nothing is kept, and in a browser that keeps nothing the page still knows", async () => {
     const r = rig(), f = await installer(runningRoute(() => r.link), r.link);
     await toFind(f, "on", true), f.pull = true, await f.find(), f.next(), await f.send();
@@ -707,6 +758,17 @@ describe("a line that hears what the unit answers", () => {
     expect(heard().at(-1)).toEqual([0xf0, 0x33, 0xf7]);
     line.close(), feed(0xf0, 6, 0xf7);
     expect(await line.receive(5)).toBe(null);
+  });
+  it("the time is when a message came, not when a busy page got round to it, unless the browser's time can't be right", async () => {
+    const { line, midi } = await rig(), a = midi.ins.get("a")!, came = performance.now() - 80;
+    a.feed([0xf0, 9], came - 5), a.feed([0xf7], came);
+    expect((await line.receive(5))!.at).toBe(came);
+    for (const wrong of [0, performance.now() + 60_000]) {
+      const before = performance.now();
+      a.feed([0xf0, 9, 0xf7], wrong);
+      const { at } = (await line.receive(5))!;
+      expect(at >= before && at <= performance.now()).toBe(true);
+    }
   });
   it("a port that goes ends the waiting at once, and the line stays lost when it comes back", async () => {
     const { line, feed, midi, link } = await rig(), u = [midi.ins.get("a")!, midi.outs.get("a")!] as const, t = performance.now();

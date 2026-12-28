@@ -5,7 +5,7 @@
  *  An own view takes the place of any of the kit's (`Firmware`, `Help`). A page that needs a frame of its own uses app/Shell and the rest directly. */
 import { type ComponentChildren, type ComponentType, render } from "preact";
 import { useLayoutEffect, useState } from "preact/hooks";
-import { Firmware as Steps } from "./Firmware.js";
+import { Firmware as Steps, unproved } from "./Firmware.js";
 import { causesOf, Help as Manual } from "./Help.js";
 import { useLive } from "./live.js";
 import { Question } from "./Question.js";
@@ -70,8 +70,10 @@ export function PanelPage<M extends UnitModel>(p: PanelSpec<M>) {
   useLayoutEffect(() => scrollTo(0, 0), [tab]);
   // where the device says so (`answersWhenWhole`): a unit that answers has been put right
   // and one that said nothing while it was written to has now been asked. Only the firmware that was sent proves it, where the other one answers too
-  const whole = !!f && ((!!f.route.answersWhenWhole && !f.route.stayOn) || f.job.unasked) && m.mode === "unit" && m.linked && !f.practice && (either ? m.ours === (f.way === "on") : m.ours === true);
-  useLayoutEffect(() => { if (whole) void f?.job.runs(); }, [whole]);
+  const whole = !!f && ((!!f.route.answersWhenWhole && !f.route.stayOn) || f.job.unasked) && m.mode === "unit" && m.linked && !f.practice && (either || f.route.stayOn ? f.proof(m.ours) === "yes" : m.ours === true);
+  const runs = m.mode === "unit" && m.linked ? m.ours : null;
+  useLayoutEffect(() => f?.hears(runs));
+  useLayoutEffect(() => { if (whole) void f?.runs(); }, [whole]);
   const go = (t: string) => setTab(t), firmware = () => go("firmware");
   const demo = () => { if (m.demo()) go("play"); }, mine = () => void m.connect().then((ok) => ok && go("play"));
   const gh = `https://github.com/${p.repo}`, sources: Sources = { firmware: `${gh}/tree/main/${p.source ?? "firmware"}`, page: gh, ...(p.notes ? { notes: p.notes } : {}) };
@@ -103,9 +105,9 @@ export function PanelPage<M extends UnitModel>(p: PanelSpec<M>) {
           {job?.elsewhere && <Notice alert id="other-tab"><b>Another tab of this page is writing to a {w.device}.</b> Don't touch its power or its cable, and go on in that tab.</Notice>}
           {job?.warns && <Notice alert id="warned"><b>Leave the {w.device}'s power on.</b> The page was closed in the last part of an install. <button class="small" onClick={() => { f?.begin(f.way, false); firmware(); }}>Show what to do</button></Notice>}
           {(job?.running || job?.held) && tab !== "firmware" && <Notice id="busy-flash">{job.held ? "Leave the unit's power on." : "Installing. Don't touch the unit's power or cable, and leave this tab open."} <button class="small" onClick={firmware}>Show it</button></Notice>}
-          {f?.mustStay && tab !== "firmware" && <Notice alert id="hurt"><b>Leave the {w.device}'s power on.</b> An install on it broke off on this computer. It may still run, but it may not start again until the file has been sent once more. <button class="small" id="mend" onClick={() => { f.finish(); firmware(); }}>Send it again</button> <button class="small" id="mended" onClick={() => void job?.runs(true)}>It was finished since, some other way</button></Notice>}
-          {f && !f.practice && !f.route.stayOn && job?.broke && tab !== "firmware" && <Notice alert id="hurt">An install on a {w.device} broke off on this computer, and hasn't been finished since: the unit may not start until it is. <button class="small" id="mend" onClick={() => { f.finish(); firmware(); }}>Finish it</button> <button class="small" id="mended" onClick={() => void job.runs()}>It was finished since, some other way</button></Notice>}
-          {f && !f.practice && job?.unasked && job.state.is === "none" && tab !== "firmware" && <Notice id="unasked">Our last install on a {w.device} was sent to the end, but the unit hasn't answered this page since. <button class="small" onClick={() => { f.ask(); if (on) go("play"); else mine(); }}>Ask it now</button> <button class="small" id="unasked-starts" onClick={() => { f.ask(); void job.runs(); }}>It starts as it should</button></Notice>}
+          {f?.mustStay && tab !== "firmware" && <Notice alert id="hurt"><b>Leave the {w.device}'s power on.</b> An install on it broke off on this computer. It may still run, but it may not start again until the file has been sent once more. <button class="small" id="mend" onClick={() => { f.finish(); firmware(); }}>Send it again</button> <button class="small" id="mended" onClick={() => void f.runs(true)}>It was finished since, some other way</button></Notice>}
+          {f && !f.practice && !f.route.stayOn && job?.broke && tab !== "firmware" && <Notice alert id="hurt">An install on a {w.device} broke off on this computer, and hasn't been finished since: the unit may not start until it is. <button class="small" id="mend" onClick={() => { f.finish(); firmware(); }}>Finish it</button> <button class="small" id="mended" onClick={() => void f.runs()}>It was finished since, some other way</button></Notice>}
+          {f && !f.practice && job?.unasked && job.state.is === "none" && tab !== "firmware" && <Notice id="unasked">{unproved(m, f, either) ?? <>Our last install on a {w.device} was sent to the end, but the unit hasn't answered this page since. <button class="small" onClick={() => { f.ask(); if (on) go("play"); else mine(); }}>Ask it now</button></>} <button class="small" id="unasked-starts" onClick={() => { f.ask(); void f.runs(); }}>It starts as it should</button></Notice>}
           {on && away && !link.powerOn && tab !== "play" && tab !== "start" && <Notice id="trouble-away">{link.words}. <button class="small" onClick={() => go("play")}>What to do</button></Notice>}
           {p.notices && <p.notices {...props} />}
         </>}

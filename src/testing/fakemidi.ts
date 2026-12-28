@@ -1,8 +1,9 @@
-import type { MidiAccessLike, MidiInputLike, MidiOutputLike } from "../core/midi.js";
+import type { MidiAccessLike, MidiInputLike, MidiMessageLike, MidiOutputLike } from "../core/midi.js";
 
 /** A browser's MIDI, by hand: ports can be plugged, unplugged and made to refuse to open. */
 export class FakeMidi implements MidiAccessLike {
-  ins = new Map<string, MidiInputLike & { state: string; feed(d: number[]): void }>();
+  /** `at`: the time the browser says it came */
+  ins = new Map<string, MidiInputLike & { state: string; feed(d: number[], at?: number): void }>();
   outs = new Map<string, MidiOutputLike & { state: string; got: { d: number[]; at?: number }[]; refuse: boolean }>();
   ears = new Set<(e: unknown) => void>();
   inputs = { forEach: (f: (p: MidiInputLike) => void) => this.ins.forEach((p) => f(p)), get: (id: string) => this.ins.get(id) };
@@ -14,11 +15,11 @@ export class FakeMidi implements MidiAccessLike {
     this.ears.delete(f);
   }
   plug(id: string, name: string) {
-    const fns = new Set<(e: { data: Uint8Array | null }) => void>();
+    const fns = new Set<(e: MidiMessageLike) => void>();
     this.ins.set(id, {
       id, name, state: "connected",
       addEventListener: (_t, f) => void fns.add(f), removeEventListener: (_t, f) => void fns.delete(f),
-      feed: (d) => fns.forEach((f) => f({ data: Uint8Array.from(d) })),
+      feed: (d, at) => fns.forEach((f) => f({ data: Uint8Array.from(d), ...(at !== undefined ? { timeStamp: at } : {}) })),
     });
     const out = { id, name, state: "connected", got: [] as { d: number[]; at?: number }[], refuse: false,
       open: async () => { if (out.refuse) throw new Error("in use"); },

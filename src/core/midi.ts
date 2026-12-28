@@ -23,9 +23,14 @@ export interface MidiPortLike {
   /** "open" once somebody has opened it */
   readonly connection?: string;
 }
+/** `timeStamp`: when it came, on the `performance.now()` clock */
+export interface MidiMessageLike {
+  readonly data: Uint8Array | null;
+  readonly timeStamp?: number;
+}
 export interface MidiInputLike extends MidiPortLike {
-  addEventListener(type: "midimessage", fn: (e: { data: Uint8Array | null }) => void): void;
-  removeEventListener(type: "midimessage", fn: (e: { data: Uint8Array | null }) => void): void;
+  addEventListener(type: "midimessage", fn: (e: MidiMessageLike) => void): void;
+  removeEventListener(type: "midimessage", fn: (e: MidiMessageLike) => void): void;
 }
 export interface MidiOutputLike extends MidiPortLike {
   send(data: number[] | Uint8Array, timestamp?: number): void;
@@ -131,7 +136,14 @@ export class MidiPorts {
   /** counts every change of the link */
   private epoch = 0;
   private readonly re = new MidiReassembler((m) => tellAll(this.ears, m));
-  private readonly onMessage = (e: { data: Uint8Array | null }) => e.data && this.re.push(e.data);
+  /** For who listens, while it is told of a message: when that came, by the browser's word (`performance.now()`). A busy page may get round to it much later.
+   *  Now, if the browser gives no time that can be right */
+  cameAt = 0;
+  private readonly onMessage = (e: MidiMessageLike) => {
+    const now = performance.now(), t = e.timeStamp ?? 0;
+    this.cameAt = t > 0 && t <= now ? t : now;
+    if (e.data) this.re.push(e.data);
+  };
   private readonly onState = () => {
     this.adopt();
     void this.follow();

@@ -111,8 +111,12 @@ export class Installer<U = unknown> {
   private sending = false;
   /** everything went out over the page's own connection, and the unit hasn't been asked again: it may still be starting */
   private resting = false;
-  /** the way of an install that hasn't ended well yet, also in a browser that keeps nothing */
+  /** the way of an install that hasn't ended well yet, or that a silent unit hasn't answered for, also in a browser that keeps nothing */
   private broke: Way | null = null;
+  /** since the last install ended the unit has been off and on: by its owner's word, or because the other firmware had answered in between */
+  private turned = false;
+  /** the other firmware has answered since */
+  private other = false;
   private wasHeld = false;
   private link: Link | null = null;
   private syncing: "once" | "again" | null = null;
@@ -163,6 +167,34 @@ export class Installer<U = unknown> {
   private get broken() {
     return this.job.realHurt || this.job.begun;
   }
+  /** What an answer of the real unit (`UnitModel.ours`) says of the install that was sent last, also one from before a reload. "yes": it took. "other": the
+   *  other firmware is still, or again, the one that runs. "before": it is the one that was sent, but it may have been on the unit already, since with
+   *  `stayOn` what runs stays the same until the unit is switched off and on. Null: it can't be told which was sent, or which answers. */
+  proof(ours: boolean | null): "yes" | "other" | "before" | null {
+    const real = !this.practice, way = real && (this.job.realHurt || this.job.unasked) ? this.brokeWay : this.way;
+    if (ours === null || !way) return null;
+    if (ours !== (way === "on")) return "other";
+    return real && this.route.stayOn && !this.turned ? "before" : "yes";
+  }
+  /** The real unit has answered, with this firmware: app/panel and app/Firmware pass that on. */
+  hears(ours: boolean | null) {
+    if (this.practice || this.busy || this.turned) return;
+    const is = this.proof(ours);
+    if (is === "other") this.other = true;
+    else if (is === "before" && this.other) this.restarted();
+  }
+  /** Its owner says that the unit has been switched off and on since the install. */
+  restarted() {
+    if (this.busy) return;
+    this.turned = true;
+    this.tell();
+  }
+  /** `job.runs`, and which way that install went is forgotten too. */
+  async runs(real?: boolean): Promise<boolean> {
+    const over = await this.job.runs(real);
+    if (over && !this.busy && (real || !this.practice)) this.remember(null);
+    return over;
+  }
   /** Its owner can be asked now whether the unit has been off: not while it, or another tab's, may be writing. */
   get canSayOff() {
     return this.needsOff && !this.busy && !this.job.realLast;
@@ -203,6 +235,12 @@ export class Installer<U = unknown> {
   private settle() {
     const { job, practice } = this, real = !practice, on = job.running || this.sending, at = this.walk?.at;
     if (job.elsewhere || !this.broken) this.fresh = false;
+    if (job.elsewhere) this.turned = this.other = false; // that one is sent anew
+    if (real && !on && this.route.stayOn && job.state.is === "failed" && job.state.written && !job.held && !job.elsewhere && !job.realHurt) {
+      // finished in another tab, or some other way: what this one says of the power, and of sending again, isn't so any more
+      this.restart(this.way, false);
+      this.said = { text: "The install that broke off here has been finished since, in another tab or some other way.", bad: false };
+    }
     if (real && this.found && !on && !job.held && (job.elsewhere || this.mustGo)) {
       // whoever was found there may have a part of another tab's file in it now: it is looked for again, and not before it was off if that one broke
       this.forget();
@@ -432,6 +470,7 @@ export class Installer<U = unknown> {
     this.said = null;
     this.went = false;
     this.sending = true;
+    if (!practice) this.turned = this.other = false;
     const before = this.brokeWay, was = this.fresh, { keepOnFrom } = route;
     let ran = false;
     await this.job.run(async (watch) => {
@@ -440,7 +479,8 @@ export class Installer<U = unknown> {
       return route.stayOn && end.is === "failed" ? { ...end, keepOn: false } : end;
     }, route.stayOn ? undefined : typeof keepOnFrom === "function" ? keepOnFrom(way) : keepOnFrom);
     const end = this.job.state as SendState;
-    if (ran && end.is === "done") this.remember(null), (this.resting = !!route.midi);
+    // where the unit says nothing, which way it went is known until it has answered
+    if (ran && end.is === "done") !route.silent && this.remember(null), (this.resting = !!route.midi);
     else if (ran && end.is === "failed" && !end.written) this.remember(before); // only what broke off before still stands
     this.forget(); // also after a failure: the unit needs its power taken away, and is found again
     this.pull = false;
