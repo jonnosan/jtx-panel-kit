@@ -170,6 +170,22 @@ describe("one firmware on its way", () => {
     await expect(b.alone(async () => { throw new Error("oops"); })).rejects.toThrow("oops");
     expect(await b.alone(async () => ++asked)).toEqual({ said: 2 }); // it let go all the same
   });
+  it("a browser that can't say whether another tab sends: known until it can, or its owner begins again; never of a pretend unit", async () => {
+    const locks = tabs(), real = locks.request, j = make({ locks }), broken = async () => { throw new Error("no locks"); };
+    let ran = 0;
+    locks.request = broken;
+    expect([await j.alone(async () => ++ran), j.unsure, j.elsewhere]).toEqual([null, true, false]);
+    locks.request = real;
+    expect([await j.alone(async () => ++ran), j.unsure]).toEqual([{ said: 1 }, false]);
+    locks.request = broken;
+    await j.run(async () => (ran++, { is: "done" }));
+    expect([ran, j.unsure, j.state]).toEqual([1, true, expect.objectContaining({ refused: "browser", written: false })]);
+    j.reset();
+    expect(j.unsure).toBe(false);
+    j.use(false);
+    await j.run(async () => (ran++, { is: "done" }));
+    expect([ran, j.unsure]).toEqual([2, false]);
+  });
   it("while one tab sends, another sends nothing, doesn't call it broken, and can't clear the mark", async () => {
     const locks = tabs(), a = make({ locks }), s = sending(a, 5);
     await settle();

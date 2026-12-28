@@ -16,6 +16,11 @@ describe("the sending step", () => {
     }
     expect(show(failed)).toContain("pull the adapter");
   });
+  it("everything went in and the check at the end failed: the bar is full, whatever a sender of the page's own calls confirmed", () => {
+    const bar = (v: unknown): number | null => (Array.isArray(v) ? v.map(bar).find((x) => x !== null) ?? null : v && typeof v === "object" && "props" in v ? ((v as { type?: unknown }).type === "progress" ? (v as { props: { value: number } }).props.value : bar((v as { props: { children?: unknown } }).props.children)) : null);
+    const at = (s: SendState) => bar(Sending({ job: { state: s, stopping: false, held: false, elsewhere: false } as unknown as SendJob, of: 10, ready: true, label: "", send: () => undefined, none: "", running: () => "", done: "", failed: () => "" }));
+    expect([at(failed), at({ ...failed, unsound: true })]).toEqual([4, 10]);
+  });
   it("power that must stay on is said also without words of the device's own", () => {
     expect(show({ ...failed, keepOn: true }, { held: true })).toMatch(/Leave the unit's power on.*It finished/);
   });

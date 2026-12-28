@@ -55,8 +55,11 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
   if (f.mustStay && !job.running && (practice || at === "check" || job.state.is === "done")) return <><h1>Firmware</h1><p id="wait"><b>Leave the unit's power on.</b> An install broke off on this computer, and the file has to be sent once more.</p>{offAnyway}<div class="row">{!cant && <button class="main" id="fw-stay" disabled={f.busy} onClick={() => f.finish()}>Show what to do</button>}<button id="fw-mended" onClick={() => void f.runs(true)}>It was finished since, some other way</button></div></>;
   const tick = (id: string, text: ComponentChildren) => <label class="check"><input id={id} type="checkbox" checked={walk.ticked(id)} disabled={f.busy} onChange={(e) => walk.tick(id, e.currentTarget.checked)} /> <span>{text}</span></label>;
   const way = (id: Way, title: string, text: ComponentChildren) => <label class="opt"><input type="radio" name="way" id={`way-${id}`} checked={!f.asks && f.way === id} disabled={f.busy} onChange={() => f.begin(id)} /> <b>{title}</b> <Untested of={claims[id === "on" ? "install" : "back"]} /><span>{text}</span></label>;
+  const allIn = silent ? "Everything was sent" : "Every block was confirmed";
   /** all of it went in, and a check at the end failed: nothing here may call it complete */
-  const unsound = `${silent ? "Everything was sent" : "Every block was confirmed"}, but the check at the end failed, so what is in the unit can't be trusted.`;
+  const unsound = `${allIn}, but the check at the end failed, so what is in the unit can't be trusted.`;
+  /** the browser can't say whether another tab is sending: the step says itself to leave the power on */
+  const refused = job.state.is === "failed" && job.state.refused === "browser";
   const list = (items: readonly ComponentChildren[]) => items.map((x, i) => <li key={i}>{x}</li>);
   const find = async () => {
     if (!practice && !midi && m.mode !== "none" && !(await m.disconnect())) return; // what answers at the end must be the unit that was written
@@ -111,7 +114,7 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
           <div id="fw-failed">
             <p class="bad">{x.why}</p>
             {!x.written ? <><p>Nothing was changed by this attempt.</p>{job.sentPart && f.route.powerCycle !== false && !stay && <p id="fw-part"><b>But the unit still holds a part of the file: switch it off first.</b> What came next would be taken for the rest of it.</p>}{!job.unhurt && stay ? <><p id="fw-stay-on"><b>Leave the unit on.</b> The install that broke off before still has to be finished: switched off now, the unit may not start.</p>{offAnyway}</> : !job.unhurt && <p><b>The install that broke off before still has to be finished:</b> the unit may not start until it is.</p>}</> : stay ? <>
-              <p id="fw-stay-on"><b>Leave the unit on, and send the file again.</b> {x.unsound ? unsound : x.confirmed >= f.blocks ? "Every block was confirmed; only the end failed." : `It stopped after ${x.confirmed} of ${f.blocks} blocks.`} The unit may still run, but what is stored in it isn't whole: switched off now, it may not start. <Untested of={claims.recovery} /></p>
+              <p id="fw-stay-on"><b>Leave the unit on, and send the file again.</b> {x.unsound ? `${unsound} The unit may still run, but` : x.confirmed >= f.blocks ? `${allIn}; only the end failed. The unit may still run, but what is stored in it may not be whole:` : `It stopped after ${x.confirmed} of ${f.blocks} blocks. The unit may still run, but what is stored in it isn't whole:`} switched off now, it may not start. <Untested of={claims.recovery} /></p>
               <ol>{list(w.broken ?? [])}<li>{f.route.again} Then do the last two steps again: that starts from the beginning.</li></ol>{offAnyway}</> : <>
               <p>{x.cutOff ? "The page was closed in the last part, so it can't say how far it got. The new firmware may be complete. Look at what the unit does." : x.unsound ? `${unsound} It may not start until this is done again.` : x.confirmed >= f.blocks ? (silent ? "Everything was sent, so the new firmware may be complete. Look at what the unit does." : "Every block was confirmed, so the new firmware is probably complete; only the end failed.") : `It stopped after ${x.confirmed} of ${f.blocks} blocks. The firmware that was there is gone, so the unit may not start until this is done again.`} <Untested of={claims.recovery} /></p>
               <ol>{list(w.broken ?? [])}<li>{f.past ? "Go through the steps again. They say when to go back to update mode." : <>{f.route.again} Then do the last two steps again: that starts from the beginning.</>}</li></ol></>}
@@ -137,6 +140,7 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
       {cant && <p class="unknown" id="no-usb"><b>{cant}</b> You can practise here.</p>}
       {!practice && job.unasked && job.state.is === "none" && <p class="unknown" id="unasked-here">{unproved(m, f, originalAnswers) ?? <><b>The last install was sent to the end, but the unit hasn't answered this page since.</b> Connect it, and see what it says. If it doesn't start, do these steps again.</>} <button class="small" id="unasked-ok" onClick={() => { f.ask(); void f.runs(); }}>It starts as it should</button></p>}
       {f.mustStay && job.state.is === "none" && <div class="unknown" id="hurt-here"><p><b>Leave the unit on.</b> An install broke off on this computer: switched off now, the unit may not start. Do these steps again, whichever of the two you choose: that sends the whole file once more.</p>{offAnyway}</div>}
+      {practice && stay && job.broke && job.state.is === "none" && <div class="unknown" id="hurt-here"><p><b>Leave the pretend unit on, as you would a real one.</b> The install on it broke off: a real unit that is switched off now may not start. Do these steps again: that sends the whole file once more.</p>{offAnyway}</div>}
       {!practice && !stay && job.broke && job.state.is === "none" && <p class="unknown" id="hurt-here"><b>An install broke off on this computer, and hasn't been finished since.</b> Do these steps again: that finishes it, whichever of the two you choose.</p>}
       {f.mustGo && f.canSayOff && !job.hurt && job.state.is === "none" && at !== "find" && <p class="unknown" id="part-here"><b>An install broke off on this computer. It had changed nothing yet, but the unit may still hold a part of the file.</b> The page sends it nothing until it has been switched off. {off}</p>}
       <Steps steps={walk.steps.map((s) => ({ id: s.id, name: more[s.id]?.name ?? (s.id === "find" ? f.findTitle : NAMES[s.id]) ?? s.id, note: s.id === "choose" ? (on ? "put ours on" : "go back") : (more[s.id]?.note ?? NOTES[s.id] ?? "done") }))} at={at} busy={f.busy} missing={walk.missing(at)[0] ?? ""} go={(id) => f.go(id)} next={() => f.next()}>
@@ -144,8 +148,8 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
         {f.said && <p id="fw-said" class={f.said.bad ? "bad" : "good"} role={f.said.bad ? "alert" : "status"}>{f.said.text}</p>}
       </Steps>
       {/* what helps there is often to switch the unit off: not while it may be writing, nor while it must stay on for another part of the page */}
-      {!job.running && !job.held && !f.mustStay && m.link.powerOn && <p id="fw-power-on"><b>Leave the unit's power on.</b> The page says why: {m.link.powerOn}.</p>}
-      {!m.link.powerOn && !job.running && !job.held && !f.mustStay && !(stay && job.state.is === "failed" && job.state.written) && <><h2>Nothing happens?</h2>
+      {!job.running && !job.held && !f.mustStay && !refused && m.link.powerOn && <p id="fw-power-on"><b>Leave the unit's power on.</b> The page says why: {m.link.powerOn}.</p>}
+      {!m.link.powerOn && !job.running && !job.held && !f.mustStay && !(stay && job.broke) && <><h2>Nothing happens?</h2>
       <table id="troubles"><thead><tr><th>What you see</th><th>Try</th></tr></thead><tbody>
         {w.troubles.map(([see, attempt], i) => <tr key={i}><td>{see}</td><td>{attempt}</td></tr>)}
       </tbody></table></>}

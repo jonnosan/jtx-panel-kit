@@ -25,7 +25,8 @@ export function Sending({ job, of, ready, label, send, stopMeans, none, running,
   // whatever this tab showed before: a unit is being written to, and nothing here may say that its power can be cut
   if (job.elsewhere && job.state.is !== "running" && !job.held)
     return <div role="status" id="send-state"><div class="warn" id="elsewhere"><p><b>Another tab of this page is sending a firmware. Leave the unit's power on</b>, and go on in that tab.</p></div></div>;
-  const s = job.state, at = s.is === "running" || s.is === "failed" ? s.confirmed : s.is === "done" ? of : 0;
+  // where a check at the end failed everything went in, whatever a sender of the page's own calls confirmed
+  const s = job.state, at = s.is === "done" || (s.is === "failed" && s.unsound) ? of : s.is === "running" || s.is === "failed" ? s.confirmed : 0;
   return (
     <>
       <div class="row">

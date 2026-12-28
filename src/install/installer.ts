@@ -15,7 +15,7 @@
  *  nothing else goes out on it until the unit is asked again. */
 import type { Link } from "../core/link.js";
 import { keep, kept } from "../core/store.js";
-import { BUSY_TAB, SendJob, type SendState } from "./job.js";
+import { BUSY_TAB, UNSURE_TAB, SendJob, type SendState } from "./job.js";
 import type { Outcome, Watch } from "./send.js";
 import { Walk, type WalkStep } from "./walk.js";
 
@@ -93,6 +93,7 @@ const STEPS: readonly (WalkStep & { id: StepId })[] = [
   { id: "file" }, { id: "find" }, { id: "send" }, { id: "check" },
 ];
 const STAY = "an install broke off, and the unit needs the file once more, from the Firmware tab";
+const UNSURE = "another tab of this page may be writing a firmware, and the browser can't tell";
 const SWITCH_OFF = "Switch the unit off first: an install broke off, and its update mode may still hold a part of it. If it has been off since, say so with the button above.";
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -131,7 +132,7 @@ export class Installer<U = unknown> {
   private link: Link | null = null;
   private syncing: "once" | "again" | null = null;
   private holding: { is: string; end(): void } | null = null;
-  private staying: (() => void) | null = null;
+  private staying: { is: string; end(): void } | null = null;
   private hushing: { is: string; end(): void; still: Promise<void> } | null = null;
   private went = false;
   private unit: U | null = null;
@@ -285,15 +286,15 @@ export class Installer<U = unknown> {
       : job.elsewhere ? ["another tab of this page is writing a firmware", true]
       : job.warns ? ["a unit's power must stay on, as the Firmware tab says", true]
       : real && (this.looking || this.found) ? [`the Firmware tab keeps the unit for the install. To let go of it, go back there to a step before "${this.findTitle}"`, false] : null;
-    const stay = this.mustStay;
-    if (stay) this.staying ??= l.keepOn(STAY);
+    const stay = this.mustStay, stays = stay ? STAY : job.unsure ? UNSURE : "", old = this.staying;
+    if (stays !== (old?.is ?? "")) this.staying = stays ? { is: stays, end: l.keepOn(stays) } : null;
     const is = hold ? hold.join() : "";
     if (is !== (this.holding?.is ?? "")) {
       const was = this.holding;
       this.holding = hold && { is, end: l.hold(hold[0], { powerOn: hold[1] }) };
       was?.end();
     }
-    if (!stay) this.staying?.(), (this.staying = null);
+    if (old !== this.staying) old?.end();
     // Only what is done with the real unit counts, and what it still needs, also while this tab practises. By any road: a unit on MIDI cables whose
     // update goes over USB hears both
     const mine = real && !!this.route.midi, busy = real && (on || job.held), free = this.route.stayOn ? "the Firmware tab keeps the connection for the install" : "the unit is in its update mode, or about to be";
@@ -459,7 +460,7 @@ export class Installer<U = unknown> {
         const asked = await this.job.alone(() => route.greet(unit));
         if (!asked || asked.said) this.forget();
         else this.found = true;
-        if (!asked) this.said = { text: BUSY_TAB, bad: true };
+        if (!asked) this.said = { text: this.job.unsure ? `${UNSURE_TAB} Leave the unit's power on until you know that none is.` : BUSY_TAB, bad: true };
         else if (asked.said) this.said = { text: `${asked.said} Nothing was changed. ${route.again}`, bad: true };
       }
     } catch (e) {
