@@ -389,17 +389,26 @@ function WheelView({ c, p }: { c: Wheel; p: Props }) {
   );
 }
 
-/** how long an endless knob is held still before it counts as held and not clicked, ms */
-const KNOB_HOLD_MS = 300;
+/** how far a hand may move on an endless knob and still have clicked it, pixels in any direction */
+const KNOB_SLOP = 4;
+/** the mouse wheel stopped for this long: what comes next is a new roll, ms */
+const ROLL_PAUSE_MS = 250;
+/** Where the present roll of the mouse wheel began: a page that is scrolled past a knob doesn't turn it, a roll that begins on it does. */
+const rolling: { from: Element | null; at: number } = { from: null, at: -Infinity };
+if (typeof window !== "undefined") window.addEventListener("wheel", (e) => {
+  if (e.timeStamp - rolling.at > ROLL_PAUSE_MS) rolling.from = e.target instanceof Element ? e.target.closest(".encoder") : null;
+  rolling.at = e.timeStamp;
+}, { capture: true, passive: true });
 
 /** A finger on it is for it: the page doesn't scroll. (`touch-action` in CSS isn't enough inside an SVG: Chrome scrolled.) */
 const noScroll = (e: TouchEvent) => e.preventDefault();
 
-/** Turned by dragging up or right, the mouse wheel (once focused) or the arrow keys; pressed by a click, Enter or Space. A drag
- *  is never a click; held still first, it is pressed, and dragging then turns it while pressed. */
+/** Turned by dragging up or right, the mouse wheel over it or the arrow keys; pressed by a click, Enter or Space. A drag is never a
+ *  click, whichever way it goes and however long the hand waited first. Enter or Space holds it down until let go, and dragging
+ *  or the arrow keys then turn it while pressed. */
 function EncoderView({ c, p }: { c: Encoder; p: Props }) {
   const [angle, setAngle] = useState(0);
-  const drag = useRef<{ x: number; y: number; acc: number; moved: boolean; timer: ReturnType<typeof setTimeout> | null } | null>(null);
+  const drag = useRef<{ x: number; y: number; x0: number; y0: number; acc: number; moved: boolean } | null>(null);
   const down = useRef(false);
   const roll = useRef(0);
   const clicks = c.click !== undefined;
@@ -414,13 +423,8 @@ function EncoderView({ c, p }: { c: Encoder; p: Props }) {
     setAngle((a) => a + n * c.stepDeg);
     p.act(c.id, { do: "turn", steps: n });
   };
-  const still = () => {
-    const d = drag.current;
-    if (d?.timer) (clearTimeout(d.timer), (d.timer = null));
-  };
   const end = (click: boolean) => {
     const d = drag.current;
-    still();
     drag.current = null;
     if (down.current) press(false);
     else if (click && d && !d.moved && clicks) p.act(c.id, { do: "press" });
@@ -434,7 +438,7 @@ function EncoderView({ c, p }: { c: Encoder; p: Props }) {
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.currentTarget.setPointerCapture(e.pointerId);
-        drag.current = { x: e.clientX, y: e.clientY, acc: 0, moved: false, timer: clicks ? setTimeout(() => (still(), press(true)), KNOB_HOLD_MS) : null };
+        drag.current = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, acc: 0, moved: false };
       }}
       onPointerMove={(e) => {
         const d = drag.current;
@@ -442,16 +446,15 @@ function EncoderView({ c, p }: { c: Encoder; p: Props }) {
         d.acc += e.clientX - d.x - (e.clientY - d.y);
         d.x = e.clientX;
         d.y = e.clientY;
-        if (!d.moved && Math.abs(d.acc) < 4) return;
+        if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < KNOB_SLOP) return;
         d.moved = true;
-        still();
         const n = Math.trunc(d.acc / c.stepPx);
         d.acc -= n * c.stepPx;
         turn(n);
       }}
       onPointerUp={() => end(true)} onPointerCancel={() => end(false)} onBlur={() => end(false)}
       onWheel={(e) => {
-        if (document.activeElement !== e.currentTarget) return; // else scrolling past would turn it
+        if (document.activeElement !== e.currentTarget && rolling.from !== e.currentTarget) return; // else scrolling past would turn it
         e.preventDefault();
         roll.current -= e.deltaY;
         const n = Math.trunc(roll.current / (4 * c.stepPx));
@@ -471,7 +474,7 @@ function EncoderView({ c, p }: { c: Encoder; p: Props }) {
       }}
       onKeyUp={(e) => enter(e) && press(false)}
     >
-      <title>{`${name}: drag it up or right, roll the mouse wheel once it has focus, or use the arrow keys${clicks ? "; click presses it" : ""}${c.untested ? " (untested on a unit)" : ""}`}</title>
+      <title>{`${name}: drag it up or right, roll the mouse wheel over it, or use the arrow keys${clicks ? "; click presses it, Enter holds it down" : ""}${c.untested ? " (untested on a unit)" : ""}`}</title>
       {l && <circle cx={c.x} cy={c.y} r={c.r + 4} fill="none" stroke={l.color} stroke-width={8} opacity={l.level} />}
       <circle class="ring" cx={c.x} cy={c.y} r={c.r} />
       <circle class="cap" cx={c.x} cy={c.y} r={c.r * 0.78} />
