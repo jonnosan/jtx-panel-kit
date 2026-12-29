@@ -128,6 +128,42 @@ with sync_playwright() as pw:
     check("an endless knob dragged is turned, and not pressed", acted()[-1], "encoder turn 2")
     p.mouse.click(x, y)
     check("and pressed by a click", acted()[-1], "encoder press")
+    all_acts = lambda: p.inner_text("#acted").split(", ")
+    # The list may keep only its newest: what is new is told by the tail
+    def dragged(*path, wait=0, held=None):
+        p.keyboard.press("ArrowDown")  # a mark that no drag to the right makes
+        if held:
+            p.keyboard.down(held)
+        p.mouse.move(x, y)
+        p.mouse.down()
+        p.wait_for_timeout(wait)
+        for dx, dy in path:
+            p.mouse.move(x + dx, y + dy)
+        p.mouse.up()
+        if held:
+            p.keyboard.up(held)
+        got = all_acts()
+        return got[len(got) - got[::-1].index("encoder turn -1"):]
+    check("held still for a second first, a drag only turns", dragged((25, 0), wait=1000), ["encoder turn 2"])
+    check("a drag that goes neither up nor right on balance is no click", dragged((10, 10), (20, 20)), [])
+    check("nor is one that comes back to where it began", "encoder press" in dragged((25, 0), (0, 0)), False)
+    check("a click may shake a little, and be slow", dragged((1, 1), wait=1000), ["encoder press"])
+    check("with Enter it is held down while it turns", dragged((25, 0), held="Enter"), ["encoder down", "encoder turn 2", "encoder up"])
+    check("Shift means nothing to it: a page may have a use for it", dragged((25, 0), held="Shift"), ["encoder turn 2"])
+    p.evaluate("document.activeElement.blur()")
+    p.wait_for_timeout(400)
+    was = len(all_acts())
+    p.mouse.wheel(0, -40)
+    p.wait_for_timeout(200)
+    check("the mouse wheel turns a knob that was never clicked", all_acts()[was:], ["encoder turn 1"])
+    p.wait_for_timeout(400)
+    was = len(all_acts())
+    p.mouse.move(2, 2)
+    p.mouse.wheel(0, 1)
+    p.mouse.move(x, y)
+    p.mouse.wheel(0, -40)
+    p.wait_for_timeout(200)
+    check("but not when the page was being scrolled", all_acts()[was:], [])
     x, y = middle(".panel .wheel .ring")
     p.mouse.move(x, y - 50)
     p.mouse.down()
