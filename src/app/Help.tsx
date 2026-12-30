@@ -65,7 +65,7 @@ export function Help({ w, claims, page, report, sources, powerOn = null }: {
       <ul>
         {sources.firmware && <li><Out to={sources.firmware}>The source code of the firmware</Out></li>}
         <li><Out to={sources.page}>The source of this page, the install guide and the licence</Out></li>
-        {sources.notes && <li><Out to={sources.notes}>Technical notes on the {w.device}</Out></li>}
+        <li><Out to={sources.wiki}>Technical notes on the {w.device}</Out>, on the Jamtronix wiki</li>
         {list(h.more)}
       </ul>
       <h2 id="help-credits">Credits</h2>

@@ -53,6 +53,7 @@ ROWS = {
     "C23": "what is held ends: let go by the hand, the window or the tab changed, Disconnect, the page left",
     "C24": "a low window: the panel fits in it",
     "C25": "nothing of the template's invented device is left",
+    "C26": "the device's page on the Jamtronix wiki: on every tab and in Help",
 }
 excused = CONFIG.get("excused", {})
 only = GIVEN["only"]
@@ -164,7 +165,7 @@ def report_of(p, sel):
 
 # ---- the walks
 
-LEFT = {r"EXAMPLE\.BIN": "EXAMPLE.BIN", r"\bexample\.com\b": "example.com", r"Example Instruments": "Example Instruments", r"vendorId[\"']?\s*:\s*(0|0x0+)\b": "a USB or HID vendor of 0"}
+LEFT = {r"EXAMPLE\.BIN": "EXAMPLE.BIN", r"\bexample\.com\b": "example.com", r"Example Instruments": "Example Instruments", r"vendorId[\"']?\s*:\s*(0|0x0+)\b": "a USB or HID vendor of 0", r"wiki:\s*[\"']example-box": "the wiki folder example-box"}
 
 
 def left_over():
@@ -223,6 +224,9 @@ def with_demo(w):
         for x in source[:1]:
             folder = urllib.parse.unquote(re.sub(r".*?/tree/[^/]+/?", "", x))
             check("C9", (DIR / folder).is_dir(), f"the firmware's source is in the repo, in {folder}/")
+        wiki = "[...document.querySelectorAll('%s a')].filter((a) => a.offsetWidth).map((a) => a.href)"
+        for where in ["footer"] + (["main"] if name == "help" else []):
+            check("C26", any(re.fullmatch(r"https://wiki\.jamtronix\.com/[a-z0-9-]+/", x) for x in p.evaluate(wiki % where)), f"{z}: {name}: a link to the device's wiki page in {where}")
         if name != "start":
             small = p.locator("#strip").count()
             check("C4", p.locator("aside.face svg").count() and (name == play or not small or p.locator("#strip [inert] svg").count()), f"{z}: {name} has the panel, or a strip that can't be pressed")

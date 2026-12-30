@@ -20,7 +20,7 @@ import { noMidi } from "../core/link.js";
 import type { Report } from "../core/report.js";
 import type { UnitModel } from "../core/unit.js";
 import type { Installer } from "../install/installer.js";
-import type { Sources } from "../view/Links.js";
+import { type Sources, wikiPage } from "../view/Links.js";
 import { LogView } from "../view/LogView.js";
 
 export interface ViewProps<M> { m: M; go(tab: string): void }
@@ -33,8 +33,8 @@ export interface PanelSpec<M extends UnitModel> {
   repo: string;
   /** where the source of our firmware is in it */
   source?: string;
-  /** our technical notes on the device: an address */
-  notes?: string;
+  /** the device's folder on wiki.jamtronix.com, "a-station": every tab and Help link to its page there */
+  wiki: string;
   /** the page's version (`__BUILD__`) */
   build: string;
   /** the drawn panel. It must follow the model by itself (`useLive`): the page round it isn't drawn again for every light */
@@ -76,7 +76,7 @@ export function PanelPage<M extends UnitModel>(p: PanelSpec<M>) {
   useLayoutEffect(() => { if (whole) void f?.runs(); }, [whole]);
   const go = (t: string) => setTab(t), firmware = () => go("firmware");
   const demo = () => { if (m.demo()) go("play"); }, mine = () => void m.connect().then((ok) => ok && go("play"));
-  const gh = `https://github.com/${p.repo}`, sources: Sources = { firmware: `${gh}/tree/main/${p.source ?? "firmware"}`, page: gh, ...(p.notes ? { notes: p.notes } : {}) };
+  const gh = `https://github.com/${p.repo}`, sources: Sources = { firmware: `${gh}/tree/main/${p.source ?? "firmware"}`, page: gh, wiki: wikiPage(p.wiki) };
   const page = `${w.name} ${p.build}`, now = m.mode === "none" ? "no unit connected" : `${m.firmware ?? (either ? "no answer" : "no answer (original firmware?)")}${m.mode === "demo" ? ", demo unit" : ""}`;
   const report = (): Report => ({ repo: p.repo, page, firmware: now });
   const on = m.mode !== "none", cant = noMidi(), job = f?.job, away = link.elsewhere || link.silent;

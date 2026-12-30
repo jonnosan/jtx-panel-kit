@@ -1,11 +1,12 @@
 // A new panel, from the kit's example: a repo of its own that passes its typecheck, its tests, its build and the walk in Chrome before anything is
 // written by hand, all but one row: C25 fails until the last of the example (EXAMPLE.BIN, example.com, a USB vendor of 0) has given way to the device's own.
 //
-//     node tools/new-panel.mjs NAME "Device name" [--dir PATH] [--accent "#8ab4ff"] [--maker "Maker"] [--link]
+//     node tools/new-panel.mjs NAME "Device name" [--dir PATH] [--accent "#8ab4ff"] [--maker "Maker"] [--wiki FOLDER] [--link]
 //
 //   NAME      small letters and digits: the folder, the repo jonnosan/NAME, and the address NAME.jamtronix.com
 //   --dir     the new folder; left out: NAME, beside the kit
 //   --accent  the page's one colour of its own
+//   --wiki    the device's folder on wiki.jamtronix.com; left out: C25 fails until it stands in src/main.tsx
 //   --link    install at once, with this clone of the kit linked in: for work on both, or while the kit's commit isn't pushed yet
 //
 // It writes into a new folder only, and never touches GitHub.
@@ -20,12 +21,13 @@ const take = (n, or) => {
   const [, v] = args.splice(args.indexOf(n), 2);
   return !v || v.startsWith("--") ? stop(`${n} needs a value`) : v;
 };
-const linked = flag("--link"), accent = take("--accent", "#8ab4ff").toLowerCase(), maker = take("--maker", "Example Instruments"), where = take("--dir", null);
+const linked = flag("--link"), accent = take("--accent", "#8ab4ff").toLowerCase(), maker = take("--maker", "Example Instruments"), where = take("--dir", null), wiki = take("--wiki", "example-box");
 const [name, device, ...more] = args;
-if (!name || !device || more.length) stop('usage: new-panel.mjs NAME "Device name" [--dir PATH] [--accent "#hex"] [--maker "Maker"] [--link]');
+if (!name || !device || more.length) stop('usage: new-panel.mjs NAME "Device name" [--dir PATH] [--accent "#hex"] [--maker "Maker"] [--wiki FOLDER] [--link]');
 if (!/^[a-z][a-z0-9-]{0,40}[a-z0-9]$/.test(name)) stop(`"${name}" can't be a name: small letters, digits and hyphens, a letter first`);
 // they go into code, HTML and Markdown as they are
 for (const [what, x] of [["device name", device], ["maker", maker]]) if (!/^[\p{L}\p{N}][\p{L}\p{N} .+/-]{0,40}$/u.test(x)) stop(`the ${what} "${x}" has a sign in it that would break the files: letters, digits, spaces and . + - / only`);
+if (!/^[a-z0-9-]+$/.test(wiki)) stop(`--wiki "${wiki}": the folder only, like a-station`);
 if (!/^#[0-9a-f]{6}$/.test(accent)) stop(`--accent "${accent}": six hex digits, like #8ab4ff`);
 const dir = resolve(where ?? join(dirname(KIT), name));
 if (existsSync(dir)) stop(`${dir} is there already: nothing was written`);
@@ -40,7 +42,7 @@ const ink = (() => {
 const article = /^([aeiou]|[AEFHILMNORSX](?=[A-Z0-9]))/i.test(device) && !/^[fhlmnrsx](?=[a-z])/i.test(device) ? "an" : "a";
 // one pass, the longest first, so that nothing is replaced twice
 const WORDS = {
-  "example-panel": name, "an Example Box": `${article} ${device}`, "Example Box": device, "EXAMPLE BOX": device.toUpperCase(), "Example Instruments": maker,
+  "example-panel": name, "an Example Box": `${article} ${device}`, "Example Box": device, "EXAMPLE BOX": device.toUpperCase(), "Example Instruments": maker, "example-box": wiki,
   "%238ab4ff": `%23${accent.slice(1)}`, "#8ab4ff": accent, "#0c1a33": ink, KIT_COMMIT: commit,
 };
 const find = new RegExp(Object.keys(WORDS).join("|"), "g"), TEXT = /\.(tsx?|mjs|json|css|html|md|yml)$|CNAME$|\.gitignore$/;
@@ -81,5 +83,5 @@ Then, in this order: src/device.ts and src/demo.ts (the messages, and a pretend 
 src/panel.json (drawn from photos), firmware/ and src/pretend.ts and src/install.ts, src/words.tsx, INSTALL.md, README.md, src/claims.ts, and \`THIS\` at the
 top of tests/page.test.ts. The README of the kit lists them (D1 to D9).
 
-One row of the walk fails until the page is this device's own: C25, which names every place where ${maker === "Example Instruments" ? '"Example Instruments", ' : ""}EXAMPLE.BIN, example.com and the
+One row of the walk fails until the page is this device's own: C25, which names every place where ${maker === "Example Instruments" ? '"Example Instruments", ' : ""}EXAMPLE.BIN, example.com${wiki === "example-box" ? ", the wiki folder example-box" : ""} and the
 USB vendor 0 still stand. It can't know the rest: the display's texts, the SysEx header, the CC table, the keys of the update mode.`);

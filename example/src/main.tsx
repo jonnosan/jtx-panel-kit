@@ -17,7 +17,7 @@ import { INSTALL, WORDS } from "./words.js";
 declare const __BUILD__: string;
 const model = new Model();
 startPanel({
-  model, words: WORDS, claims: CLAIMS, repo: "jonnosan/example-panel", build: __BUILD__,
+  model, words: WORDS, claims: CLAIMS, repo: "jonnosan/example-panel", wiki: "example-box", build: __BUILD__,
   Front, Under, Play, AtTheUnit,
   brief: (m) => m.face?.text.slice(0, 16).trim() ?? "",
   install: { installer: makeInstaller(model.log), words: INSTALL, claims: CLAIMS },

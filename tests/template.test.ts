@@ -209,11 +209,12 @@ describe("a new panel", () => {
   const tool = (...a: string[]) => spawnSync(process.execPath, ["tools/new-panel.mjs", ...a], { encoding: "utf8" });
   const files = (d: string): string[] => readdirSync(d).flatMap((f) => (f === ".git" ? [] : statSync(join(d, f)).isDirectory() ? files(join(d, f)) : [join(d, f)]));
   it("has its own names everywhere, and the kit pinned over https at one commit", () => {
-    const dir = join(mkdtempSync(join(tmpdir(), "new-")), "abc1"), r = tool("abc1", "Zed 9+", "--dir", dir, "--accent", "#FFCC00", "--maker", "Zed Co.");
+    const dir = join(mkdtempSync(join(tmpdir(), "new-")), "abc1"), r = tool("abc1", "Zed 9+", "--dir", dir, "--accent", "#FFCC00", "--maker", "Zed Co.", "--wiki", "zed-9");
     expect(r.stderr).toBe("");
     const commit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(), read = (f: string) => readFileSync(join(dir, f), "utf8");
     const all = files(dir).map((f) => readFileSync(f, "utf8")).join("\n");
     expect(all).not.toMatch(/Example Box|Example Instruments|example-panel|KIT_COMMIT|git\+ssh|\/Users\/|#8ab4ff/i);
+    expect(read("src/main.tsx")).toContain('wiki: "zed-9"');
     expect(read("public/CNAME")).toBe("abc1.jamtronix.com\n");
     const pack = JSON.parse(read("package.json")), lock = JSON.parse(read("package-lock.json"));
     expect(pack.dependencies["jtx-panel-kit"]).toBe(`git+https://github.com/jonnosan/jtx-panel-kit.git#${commit}`);

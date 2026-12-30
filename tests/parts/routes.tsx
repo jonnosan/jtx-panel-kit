@@ -56,4 +56,4 @@ const install = !running ? INSTALL : { ...INSTALL, find: ["The unit can stay as 
   sending: { ...INSTALL.sending, done: `Everything is written. ${OFF}.`, offAnyway: "If it was switched off all the same and its display stays dark, it is in its update mode: do these steps again." } };
 const second = new Installer(lastPartRoute());
 const Two = () => <>{[installer, second].map((f, i) => <div id={`route-${i}`} key={i}><Firmware m={model} f={f} w={{ ...install, troubles: [["Nothing", OFF]] }} claims={CLAIMS} device="Example Box" report={() => ({ repo: "jonnosan/example-panel", page: "test", firmware: "" })} source="#" /></div>)}</>;
-startPanel({ ...(q.has("two") ? { Firmware: Two } : {}), model, words, claims: CLAIMS, repo: "jonnosan/example-panel", build: "test", Front, Under, Play, AtTheUnit, brief: (m) => m.face?.text ?? "", install: { installer, words: install, claims: CLAIMS } });
+startPanel({ ...(q.has("two") ? { Firmware: Two } : {}), model, words, claims: CLAIMS, repo: "jonnosan/example-panel", wiki: "example-box", build: "test", Front, Under, Play, AtTheUnit, brief: (m) => m.face?.text ?? "", install: { installer, words: install, claims: CLAIMS } });

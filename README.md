@@ -5,7 +5,7 @@ Shared parts for browser panels of MIDI devices that run our own firmware, and a
 ## Start a new panel
 
     npm ci
-    node tools/new-panel.mjs NAME "Device name" --accent "#8ab4ff" --maker "Its maker"
+    node tools/new-panel.mjs NAME "Device name" --accent "#8ab4ff" --maker "Its maker" --wiki FOLDER
 
 That makes the folder NAME beside the kit, wherever you are: a repo of its own, on the kit at its present commit. `--dir PATH` puts it elsewhere. `--link`
 installs at once with this clone of the kit linked in, for work on both or while the kit's commit isn't pushed; then leave out `npm ci`. (All options: the
@@ -16,7 +16,8 @@ top of `tools/new-panel.mjs`, or run it without a name.) What it makes already w
     npm run typecheck && npm test && npm run walk     # walk: the whole page in Chrome, held to the list of what every page must have (needs uv)
 
 One row of the walk fails, and is meant to: C25, until nothing is left of what the generator couldn't replace: the file name `EXAMPLE.BIN`, the links to
-`example.com`, the maker (without `--maker`), the USB vendor 0. It names each place. It can't know the rest, so look for these too: the texts on the display
+`example.com`, the maker (without `--maker`), the wiki folder (without `--wiki`: the device's folder on wiki.jamtronix.com, which every tab and Help link to),
+the USB vendor 0. It names each place. It can't know the rest, so look for these too: the texts on the display
 and the names in `src/demo.ts`, the SysEx header in `src/device.ts`, the CC table and the keys of the update mode in `src/words.tsx`, `README.md` and
 `INSTALL.md`, the version "1.0+" in `firmware/patch.json`.
 
