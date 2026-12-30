@@ -66,6 +66,11 @@ export interface Route<U> {
   /** who is there: null if it is the right unit in its update mode, or why not. Must change nothing */
   greet(unit: U): Promise<string | null>;
   send(unit: U, image: Image, watch: Watch, way: Way): Promise<Outcome>;
+  /** Asked of the same unit once everything was sent, with `stayOn`: true only if the route itself heard, just before it sent, that something else ran than
+   *  what this way sends (the other firmware, another build of ours, the update mode). The firmware that was sent then proves by answering that the unit was
+   *  off and on, and its owner isn't asked. On the way back only for ours or the update mode, never for
+   *  another version of the maker's: that one's answer can't be told from the one that was sent. Left out, or not sure: false */
+  ranOther?(unit: U, way: Way): boolean;
   close(unit: U): unknown;
   /** Tells whenever this kind of unit is unplugged or switched off. Where the browser can't know (MIDI), leave it out */
   whenGone?(told: () => void): void;
@@ -115,7 +120,7 @@ export class Installer<U = unknown> {
   private broke: Way | null = null;
   /** since the last install ended the unit has been off and on: by its owner's word, or because the other firmware had answered in between */
   private turned = false;
-  /** the other firmware has answered since */
+  /** something else than what was sent has answered since, or ran when it was sent (`ranOther`) */
   private other = false;
   private wasHeld = false;
   private link: Link | null = null;
@@ -167,19 +172,24 @@ export class Installer<U = unknown> {
   private get broken() {
     return this.job.realHurt || this.job.begun;
   }
-  /** What an answer of the real unit (`UnitModel.ours`) says of the install that was sent last, also one from before a reload. "yes": it took. "other": the
-   *  other firmware is still, or again, the one that runs. "before": it is the one that was sent, but it may have been on the unit already, since with
+  /** What an answer of the real unit (`UnitModel.ours`) says of the install that was sent last, also one from before a reload. `newest`: whether it is the
+   *  build that this page installs (`UnitModel.newest`). "yes": it took. "other": the other firmware, or another build of ours, is still, or again, the one that runs. "before": it is the one that was sent, but it may have been on the unit already, since with
    *  `stayOn` what runs stays the same until the unit is switched off and on. Null: it can't be told which was sent, or which answers. */
-  proof(ours: boolean | null): "yes" | "other" | "before" | null {
-    const real = !this.practice, way = real && (this.job.realHurt || this.job.unasked) ? this.brokeWay : this.way;
+  proof(ours: boolean | null, newest = ours): "yes" | "other" | "before" | null {
+    const real = !this.practice, way = this.sent;
     if (ours === null || !way) return null;
     if (ours !== (way === "on")) return "other";
+    if (ours && newest !== true) return newest === null ? null : "other";
     return real && this.route.stayOn && !this.turned ? "before" : "yes";
   }
+  /** Which way the last install on the real unit went, also one from before a reload; null: nobody knows. */
+  get sent(): Way | null {
+    return !this.practice && (this.job.realHurt || this.job.unasked) ? this.brokeWay : this.way;
+  }
   /** The real unit has answered, with this firmware: app/panel and app/Firmware pass that on. */
-  hears(ours: boolean | null) {
+  hears(ours: boolean | null, newest = ours) {
     if (this.practice || this.busy || this.turned) return;
-    const is = this.proof(ours);
+    const is = this.proof(ours, newest);
     if (is === "other") this.other = true;
     else if (is === "before" && this.other) this.restarted();
   }
@@ -482,6 +492,13 @@ export class Installer<U = unknown> {
     // where the unit says nothing, which way it went is known until it has answered
     if (ran && end.is === "done") !route.silent && this.remember(null), (this.resting = !!route.midi);
     else if (ran && end.is === "failed" && !end.written) this.remember(before); // only what broke off before still stands
+    if (ran && end.is === "done" && route.stayOn) {
+      try {
+        this.other = route.ranOther?.(unit, way) === true;
+      } catch {
+        this.other = false; // not sure: its owner is asked. The install is over, and nothing may keep the page from saying so
+      }
+    }
     this.forget(); // also after a failure: the unit needs its power taken away, and is found again
     this.pull = false;
     this.sending = false;

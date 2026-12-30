@@ -636,6 +636,39 @@ with sync_playwright() as pw:
         until(q, "!localStorage.getItem('running-unit:half-written')")
         q.context.close()
 
+    print("over an older build of ours, which answers too")
+    for silent in ("", "&silent"):
+        q = road("road=running&ms=5&older" + silent)
+        sent(q)
+        q.click("#next")
+        q.click("#fw-connect")
+        q.wait_for_selector("#fw-answer.bad")
+        q.wait_for_timeout(200)
+        check(f"the old build answers: no success, and it isn't called the maker's{silent}", (see(q, "#fw-answer.good"), "not the build that this page installs" in q.inner_text("#fw-answer"), mark(q)), (False, True, "sent" if silent else None))
+        if silent:
+            tab(q, "help")
+            check("the notice says so too", see(q, "#unasked") and "not the build that this page installs" in q.inner_text("#unasked"), see(q, "#unasked"))
+            tab(q, "firmware")
+        cycle(q)
+        q.wait_for_selector("#fw-answer.good")
+        until(q, "!localStorage.getItem('running-unit:half-written')")
+        check("the new one is it, and nobody is asked", see(q, "#fw-restarted"), False)
+        q.context.close()
+
+    print("switched off and on as told, before the page asks: nothing else has answered in between")
+    for first in ("", "&older"):
+        for knows in ("", "&knows"):
+            q = road("road=running&ms=5" + first + knows)
+            sent(q)
+            q.click("#next")
+            q.evaluate("window.__page.power(false)")
+            q.evaluate("window.__page.power(true)")
+            q.click("#fw-connect")
+            q.wait_for_selector("#fw-answer.good" if knows else "#fw-restarted")
+            q.wait_for_timeout(200)
+            check(f"{'the route knows what ran: its answer is proof' if knows else 'the route says nothing: its owner is asked'}{first}", (see(q, "#fw-answer.good"), see(q, "#fw-restarted")), (bool(knows), not knows))
+            q.context.close()
+
     print("  and the page is loaded again before the unit has answered for it")
     q = road("road=running&ms=5&silent&ours")
     c = q.context

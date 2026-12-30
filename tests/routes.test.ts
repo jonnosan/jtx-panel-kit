@@ -696,6 +696,48 @@ describe("a unit that takes its firmware while it runs, and must stay on after a
     f.begin("on", true);
     expect(f.proof(true)).toBe("yes"); // the pretend unit is started anew
   });
+  it("an older build of ours is not the one that was sent, and proves by answering in between that the unit was off and on", async () => {
+    const r = rig(), f = await installer(runningRoute(() => r.link), r.link);
+    r.u.runs = "ours";
+    const install = async (way: Way) => { await toSend(f, way), await f.send(), expect(f.job.state.is).toBe("done"), f.next(), f.ask(); };
+    await r.connect(), await install("on");
+    expect([f.proof(true, true), f.proof(true, false), f.proof(true, null), f.proof(false, false)]).toEqual(["before", "other", null, "other"]);
+    f.hears(true, null), f.hears(true, true);
+    expect(f.proof(true, true)).toBe("before"); // not known yet is no other one
+    f.hears(true, false);
+    expect(f.proof(true, true)).toBe("before"); // it is still the old one that runs
+    f.hears(true, true);
+    expect(f.proof(true, true)).toBe("yes");
+    expect(f.proof(true, false)).toBe("other"); // never, whatever its owner says
+    await install("off"); // going back, any build of ours is the wrong one
+    expect([f.proof(true, true), f.proof(true, false), f.proof(true, null), f.proof(false)]).toEqual(["other", "other", "other", "before"]);
+  });
+  it("what ran when it was sent, by the route's word: the new one's answer is proof, of that install only, and not after one that broke off", async () => {
+    let other = true;
+    const asked: unknown[] = [], r = rig(), f = await installer(runningRoute(() => r.link, {}, { ranOther: (u, way) => (asked.push(!!u, way), other) }), r.link);
+    const install = async (way: Way) => { await toSend(f, way), await f.send(), f.next(), f.ask(); };
+    await r.connect(), await install("on");
+    expect([asked, f.proof(true)]).toEqual([[true, "on"], "before"]); // nothing has answered yet
+    f.hears(false);
+    expect(f.proof(false)).toBe("other");
+    f.hears(true);
+    expect(f.proof(true)).toBe("yes");
+    other = false, await install("on"), f.hears(true);
+    expect(f.proof(true)).toBe("before");
+    other = true, asked.length = 0, await toSend(f), r.cut.at = 3, await f.send();
+    expect([f.job.state.is, asked]).toEqual(["failed", []]);
+    f.hears(true);
+    expect(f.proof(true)).toBe("before");
+    f.begin("on", true), await f.choose(null), f.walk.tick("risk", true), f.walk.tick("own", true), await f.find(), await f.send();
+    expect(asked).toEqual([]); // nor is it asked of the pretend unit
+  });
+  it("a route that fails to say what ran: the install is over all the same, the page is free, and its owner is asked", async () => {
+    const r = rig(), f = await installer(runningRoute(() => r.link, {}, { ranOther: () => { throw new Error("oops"); } }), r.link);
+    await r.connect(), await toSend(f), await f.send();
+    expect([f.job.state.is, f.busy, f.found, r.link.powerOn]).toEqual(["done", false, false, null]);
+    f.next(), f.ask(), f.hears(true);
+    expect([f.walk.at, f.proof(true)]).toEqual(["check", "before"]);
+  });
   it("a unit that stays silent: which way it went is known after a reload, whatever is chosen on the page, until it has answered for it", async () => {
     const r = rig(), silent = { silent: true }, f = await installer(runningRoute(() => r.link, {}, silent), r.link);
     await r.connect(), await toSend(f, "off"), await f.send();

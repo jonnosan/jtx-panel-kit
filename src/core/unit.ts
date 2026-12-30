@@ -67,6 +67,11 @@ export abstract class UnitModel<T extends string = string> {
   get ours(): boolean | null {
     return !this.stock;
   }
+  /** What answers is the very build that this page installs: true; an older or another one of ours: false; it isn't known yet: null. Only looked at where
+   *  `ours` is true. Left out: whatever is ours counts as that build, so a device whose older builds of ours answer too must say it itself. */
+  get newest(): boolean | null {
+    return this.ours;
+  }
 
   // ---- every page's
   on(t: T | "state", fn: () => void) {

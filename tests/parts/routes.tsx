@@ -2,7 +2,7 @@
  *  last blocks rewrite the unit's update mode, or ?road=running, a unit whose original firmware answers too, that is written to while it runs and must stay on after a break
  *  (silent: as if it said nothing meanwhile). The MIDI is a pretend one that this page makes itself: the browser's is never asked. ms: between two messages or
  *  blocks; die: the unit stops answering at that block; build: the unit says it has this one; ours: ours
- *  is on it already; two: a Firmware tab of the page's own, with a second route beside the first. */
+ *  is on it already; older: its first firmware is an older build of ours, not the maker's; knows: the route can tell that another one ran; two: a Firmware tab of the page's own, with a second route beside the first. */
 import { CLAIMS } from "../../example/src/claims.js";
 import { DemoUnit } from "../../example/src/demo.js";
 import { monitor, NEWEST } from "../../example/src/device.js";
@@ -29,8 +29,9 @@ class Either extends DemoUnit {
   }
 }
 class EitherModel extends Model {
-  override get ours() { return this.build === null ? null : this.build === NEWEST; }
-  override get firmware() { return this.build === 1 ? "the maker's 1.0" : super.firmware; }
+  override get ours() { return this.build === null ? null : q.has("older") || this.build === NEWEST; }
+  override get newest() { return this.build === null ? null : this.build === NEWEST; }
+  override get firmware() { return this.build === 1 && !q.has("older") ? "the maker's 1.0" : super.firmware; }
   protected override demoUnit(stock: boolean) { return new Either(stock); }
 }
 const midi = new FakeMidi(), box = new RunningUnit(), unit = running ? new Either(true) : new DemoUnit(), heard: string[] = [];
@@ -47,7 +48,7 @@ let build: number | null = null;
 if (q.has("build")) Object.defineProperty(model, "build", { get: () => build && num("build", 0), set: (b: number | null) => void (build = b) });
 const more = { answersWhenWhole: q.has("whole") };
 const installer: Installer<any> = q.get("road") === "sysex" ? new Installer(sysexRoute(() => model.link, { waitMs: num("ms", 60), lastMs: num("ms", 60) }, more))
-  : running ? new Installer(runningRoute(() => model.link, { blockMs: num("ms", 60) }, { silent: q.has("silent") })) : new Installer(lastPartRoute({ blockMs: num("ms", 60), dieAt: () => num("die", Infinity) }, more));
+  : running ? new Installer(runningRoute(() => model.link, { blockMs: num("ms", 60) }, { silent: q.has("silent"), ranOther: () => q.has("knows") })) : new Installer(lastPartRoute({ blockMs: num("ms", 60), dieAt: () => num("die", Infinity) }, more));
 Object.assign(window, { __page: { heard, model, installer, box, power, plug: (on: boolean) => { if (!on) return midi.unplug("a"); midi.ins.set("a", held[0]), midi.outs.set("a", held[1]), midi.ears.forEach((e) => e({})); } } });
 // a device's own words have a unit switched off in some places: where it must stay on they may not be seen
 const OFF = "Switch it off and on";

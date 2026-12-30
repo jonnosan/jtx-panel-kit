@@ -70,9 +70,10 @@ export function PanelPage<M extends UnitModel>(p: PanelSpec<M>) {
   useLayoutEffect(() => scrollTo(0, 0), [tab]);
   // where the device says so (`answersWhenWhole`): a unit that answers has been put right
   // and one that said nothing while it was written to has now been asked. Only the firmware that was sent proves it, where the other one answers too
-  const whole = !!f && ((!!f.route.answersWhenWhole && !f.route.stayOn) || f.job.unasked) && m.mode === "unit" && m.linked && !f.practice && (either || f.route.stayOn ? f.proof(m.ours) === "yes" : m.ours === true);
+  const old = m.ours === true && m.newest !== true; // a build of ours, but not the one that this page installs, or not known yet to be it
+  const whole = !!f && ((!!f.route.answersWhenWhole && !f.route.stayOn) || f.job.unasked) && m.mode === "unit" && m.linked && !f.practice && (either || f.route.stayOn || (f.job.unasked && old) ? f.proof(m.ours, m.newest) === "yes" : m.ours === true);
   const runs = m.mode === "unit" && m.linked ? m.ours : null;
-  useLayoutEffect(() => f?.hears(runs));
+  useLayoutEffect(() => f?.hears(runs, runs && m.newest));
   useLayoutEffect(() => { if (whole) void f?.runs(); }, [whole]);
   const go = (t: string) => setTab(t), firmware = () => go("firmware");
   const demo = () => { if (m.demo()) go("play"); }, mine = () => void m.connect().then((ok) => ok && go("play"));

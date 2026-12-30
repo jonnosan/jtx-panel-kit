@@ -20,11 +20,11 @@ const NOTES: Record<string, string> = { file: "checked", find: "found" };
 /** The unit answers, and the last install went to one that said nothing: why that answer doesn't settle it, or null where there is no answer, or it can't be
  *  told. For the notices of app/panel too. */
 export function unproved(m: UnitModel, f: Installer<any>, originalAnswers: boolean): ComponentChildren {
-  if (m.mode !== "unit" || !m.linked || !(originalAnswers || f.route.stayOn)) return null;
-  const is = f.proof(m.ours), stay = !!f.route.stayOn;
-  if (is === "other") return <><b>The last install was sent to the end, but {m.firmware ?? "the other firmware"} answers, {m.ours ? "not the original one" : "not ours"}.</b> {stay ? "If the unit hasn't been switched off and on since the install, do that now: only then does the new firmware start. If it has, do the steps on the Firmware tab again." : "Do the steps on the Firmware tab again."}</>;
+  if (m.mode !== "unit" || !m.linked || !(originalAnswers || f.route.stayOn || (m.ours && m.newest === false))) return null;
+  const is = f.proof(m.ours, m.newest), stay = !!f.route.stayOn;
+  if (is === "other") return <><b>The last install was sent to the end, but {m.firmware ?? "the other firmware"} answers, {!m.ours ? "not ours" : f.sent === "on" ? "not the build that this page installs" : "not the original one"}.</b> {stay ? "If the unit hasn't been switched off and on since the install, do that now: only then does the new firmware start. If it has, do the steps on the Firmware tab again." : "Do the steps on the Firmware tab again."}</>;
   if (is === "before") return <><b>The last install was sent to the end, and {m.firmware} answers.</b> That may still be the one from before it: the new one starts only when the unit is switched off and on. If that hasn't been done since the install, do it now. <button class="small" id="unasked-restarted" onClick={() => f.restarted()}>It has been off and on since</button></>;
-  return m.ours === null || is === "yes" ? null : <><b>The last install was sent to the end, and {m.firmware} answers now.</b> This browser hasn't kept which firmware was sent. If it isn't the one you wanted, do the steps on the Firmware tab again.</>;
+  return m.ours === null || (m.ours && m.newest === null) || is === "yes" ? null : <><b>The last install was sent to the end, and {m.firmware} answers now.</b> This browser hasn't kept which firmware was sent. If it isn't the one you wanted, do the steps on the Firmware tab again.</>;
 }
 
 export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}, originalAnswers = false, play = "Play" }: {
@@ -44,7 +44,7 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
   useLive((again) => f.on(again), [f]);
   useLive((again) => m.on("state", again), [m]);
   const runs = m.mode === "unit" && m.linked ? m.ours : null;
-  useLayoutEffect(() => f.hears(runs));
+  useLayoutEffect(() => f.hears(runs, runs && m.newest));
   const walk = f.walk, at = walk.at, { job, practice } = f, on = f.way === "on", cant = f.route.cant();
   const midi = !!f.route.midi && !practice, silent = !!f.route.silent, my = midi && m.mode === "unit", stay = !!f.route.stayOn;
   // the line above the tabs says why; nothing here may lead to a unit being switched off meanwhile, nor in practice: its steps say so too
@@ -66,10 +66,11 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
   const turned = <button class="small" id="fw-restarted" onClick={() => f.restarted()}>It has been off and on since</button>;
   /** what the unit says in the last step: good only if it is the firmware that was sent */
   const here = m.mode === (practice ? "demo" : "unit"), said = (good: boolean, text: ComponentChildren) => <p id="fw-answer" class={good ? "good" : "bad"} role="status">{text}</p>;
-  const answer = here && m.linked ? (m.ours === null ? <p id="fw-answer" class="mute" role="status">It answers. The page is finding out which firmware it has.</p>
-      : m.ours === on && f.proof(m.ours) === "before" ? <p id="fw-answer" class="unknown" role="status">It answers, and {m.firmware} is on it. That may still be the one from before this install: the new one starts only when the unit is switched off and on. If that hasn't been done since the install, do it now. {turned}</p>
-      : m.ours === on ? said(true, <>✓ Connected: {m.firmware} is on it. The panel is on the <a href="#play">{play}</a> tab.</>)
-      : said(false, <>It answers, but {m.firmware ?? (on ? "its original firmware" : "our firmware")} is on it, {on ? "not ours" : "not the original one"}. {stay ? "If it hasn't been switched off and on since the install, do that now: only then does the new firmware start. If it has, do these steps again." : "Do these steps again."}</>))
+  const took = m.ours === on && (!on || m.newest === true);
+  const answer = here && m.linked ? (m.ours === null || (on && m.ours && m.newest === null) ? <p id="fw-answer" class="mute" role="status">It answers. The page is finding out which firmware it has.</p>
+      : took && f.proof(m.ours, m.newest) === "before" ? <p id="fw-answer" class="unknown" role="status">It answers, and {m.firmware} is on it. That may still be the one from before this install: the new one starts only when the unit is switched off and on. If that hasn't been done since the install, do it now. {turned}</p>
+      : took ? said(true, <>✓ Connected: {m.firmware} is on it. The panel is on the <a href="#play">{play}</a> tab.</>)
+      : said(false, <>It answers, but {m.firmware ?? (on ? "its original firmware" : "our firmware")} is on it, {!on ? "not the original one" : m.ours ? "not the build that this page installs" : "not ours"}. {stay ? "If it hasn't been switched off and on since the install, do that now: only then does the new firmware start. If it has, do these steps again." : "Do these steps again."}</>))
     : here && m.link.silent ? said(false, originalAnswers ? "It doesn't answer. Both firmwares would, once the unit has started: look at the ports and the cables, and see the table below." : "It doesn't answer. If the unit starts as usual, our firmware is not on it, or it isn't in the right mode: see the table below.")
     : !practice && here && m.link.linked && m.strange ? said(false, <>It answers, but as {m.firmware ?? "a firmware without a name"}: a firmware this page does not know. Load the page again to get the newest one.</>) : null;
   const step: Record<string, () => ComponentChildren> = {
