@@ -94,6 +94,7 @@ const STEPS: readonly (WalkStep & { id: StepId })[] = [
 ];
 const STAY = "an install broke off, and the unit needs the file once more, from the Firmware tab";
 const UNSURE = "another tab of this page may be writing a firmware, and the browser can't tell";
+const LEAVE_ON = `${UNSURE_TAB} Leave the unit's power on until you know that none is.`;
 const SWITCH_OFF = "Switch the unit off first: an install broke off, and its update mode may still hold a part of it. If it has been off since, say so with the button above.";
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -221,7 +222,18 @@ export class Installer<U = unknown> {
   }
   /** Its owner can be asked now whether the unit has been off: not while it, or another tab's, may be writing. */
   get canSayOff() {
-    return this.needsOff && !this.busy && !this.job.realLast;
+    return this.needsOff && !this.busy && !this.job.realLast && !this.job.unsure;
+  }
+  /** Its owner says that no other tab is sending, where the browser couldn't tell (`job.unsure`). */
+  sure() {
+    if (this.busy) return;
+    this.said = null;
+    this.job.sure();
+    if (this.walk.at === "send" && !this.found && this.job.state.is === "none") this.again(); // it was let go of when nothing was sent
+  }
+  /** Why a unit isn't looked for while `mustGo`: it is never to be switched off while another tab may be writing to it. */
+  private get offFirst() {
+    return this.job.unsure ? LEAVE_ON : SWITCH_OFF;
   }
   /** The unit is off, or was since the install broke off: seen by the page, or said by its owner, since the page may have been loaded after it. */
   wasOff() {
@@ -300,7 +312,7 @@ export class Installer<U = unknown> {
     const mine = real && !!this.route.midi, busy = real && (on || job.held), free = this.route.stayOn ? "the Firmware tab keeps the connection for the install" : "the unit is in its update mode, or about to be";
     const hush = job.elsewhere && !busy ? "another tab of this page is writing a firmware"
       : (busy && mine) || job.warns ? free
-      : !busy && this.needsOff ? "an install broke off, and the unit has to be switched off first"
+      : !busy && this.needsOff ? (job.unsure ? UNSURE : "an install broke off, and the unit has to be switched off first")
       : stay ? STAY // it still runs, but on half a firmware
       : mine && (this.looking || this.found || this.walk?.at === "find" || this.walk?.at === "send") ? free
       : this.resting ? (this.route.stayOn ? "the unit starts with what was sent to it when it is switched off and on" : "the unit is starting with what was sent to it") : "";
@@ -439,7 +451,7 @@ export class Installer<U = unknown> {
     if (this.busy || !this.images) return;
     const { route } = this, midi = !!route.midi && !this.practice;
     // a job of the page's own with the unit: the owner may not even have left it
-    const no = this.mustGo ? SWITCH_OFF
+    const no = this.mustGo ? this.offFirst
       : !this.practice && !this.holding && this.link?.holds ? this.link.notNow(this.link.holds) : midi ? (this.link?.cantStream ?? null) : null;
     if (no) return (this.said = { text: no, bad: true }), this.tell();
     this.waiting = this.looking = true;
@@ -453,14 +465,14 @@ export class Installer<U = unknown> {
       const unit = this.practice ? route.pretend(this.way, this.pull) : await route.open(() => turn === this.turn && this.lost());
       if (!unit) this.said = { text: midi ? (this.link?.cantStream ?? "The MIDI ports can't be used.") : `No unit was chosen. If the list was empty, ${route.stayOn ? "look at the unit's cable, and whether it is switched on" : "the unit isn't in its update mode yet"}.`, bad: true };
       // while the browser's list was open another tab's install may have begun, and broken off
-      else if (this.mustGo) void Promise.resolve(route.close(unit)).catch(() => undefined), (this.said = { text: SWITCH_OFF, bad: true });
+      else if (this.mustGo) void Promise.resolve(route.close(unit)).catch(() => undefined), (this.said = { text: this.offFirst, bad: true });
       else {
         this.unit = unit;
         // in another tab an install may have begun while the browser's list was open: then not a word goes out from here
         const asked = await this.job.alone(() => route.greet(unit));
         if (!asked || asked.said) this.forget();
         else this.found = true;
-        if (!asked) this.said = { text: this.job.unsure ? `${UNSURE_TAB} Leave the unit's power on until you know that none is.` : BUSY_TAB, bad: true };
+        if (!asked) this.said = { text: this.job.unsure ? LEAVE_ON : BUSY_TAB, bad: true };
         else if (asked.said) this.said = { text: `${asked.said} Nothing was changed. ${route.again}`, bad: true };
       }
     } catch (e) {

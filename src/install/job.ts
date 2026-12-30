@@ -44,7 +44,7 @@ export interface JobOptions {
   locks?: LocksLike | null;
 }
 export const BUSY_TAB = "Another tab of this page is sending a firmware. Nothing was sent from here.";
-export const UNSURE_TAB = "The browser couldn't tell whether another tab is sending. Nothing was sent: load the page again.";
+export const UNSURE_TAB = "The browser couldn't tell whether another tab is sending. Nothing was sent.";
 const LOOK_MS = 1000, STILL_MS = 120_000;
 const CUT_OFF = "The page was closed or loaded again while the last part was on its way.";
 
@@ -57,7 +57,8 @@ export class SendJob {
   private still: (() => void) | null = null;
   /** another tab of this page is sending to a real unit just now */
   elsewhere = false;
-  /** The browser couldn't say, when it was last asked, whether another tab is sending: until `reset`, or until it can, the power must stay on */
+  /** The browser couldn't say, when it was last asked, whether another tab is sending: the power must stay on until it can, or until the
+   *  owner says that none is (`sure`). It is about the real unit: neither `reset` nor `use` ends it */
   unsure = false;
   private real = true;
   /** whether other tabs have been looked for since the page was loaded */
@@ -205,7 +206,7 @@ export class SendJob {
     if (this.running || this.held) return null;
     const free = this.real ? await this.take().catch(() => ((this.unsure = true), null)) : () => undefined;
     if (!free) return (void this.look(), null);
-    this.unsure = false;
+    if (this.real) this.unsure = false;
     try {
       return { said: await ask() };
     } finally {
@@ -217,7 +218,6 @@ export class SendJob {
     if (this.running || this.held) return;
     this.real = real;
     this.demo = null;
-    this.unsure = false;
     this.state = { is: "none" };
     if (real) void this.look();
   }
@@ -250,8 +250,14 @@ export class SendJob {
   /** Forget the last attempt's outcome (not what it did to the unit). */
   reset() {
     if (this.running || this.held) return;
-    this.unsure = false;
     this.set({ is: "none" });
+  }
+  /** Its owner has looked, and says that no other tab is sending (`unsure`). */
+  sure() {
+    if (this.running || this.held) return;
+    this.unsure = false;
+    if (this.state.is === "failed" && this.state.refused === "browser") this.set({ is: "none" });
+    else this.o.tell();
   }
 
   /** `send` is one of send.ts's senders, given what to report to. `keepOnFrom` as in its plan. */

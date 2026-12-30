@@ -170,7 +170,7 @@ describe("one firmware on its way", () => {
     await expect(b.alone(async () => { throw new Error("oops"); })).rejects.toThrow("oops");
     expect(await b.alone(async () => ++asked)).toEqual({ said: 2 }); // it let go all the same
   });
-  it("a browser that can't say whether another tab sends: known until it can, or its owner begins again; never of a pretend unit", async () => {
+  it("a browser that can't say whether another tab sends: known until it can, or its owner says that none does; beginning again or practising doesn't end it", async () => {
     const locks = tabs(), real = locks.request, j = make({ locks }), broken = async () => { throw new Error("no locks"); };
     let ran = 0;
     locks.request = broken;
@@ -181,10 +181,15 @@ describe("one firmware on its way", () => {
     await j.run(async () => (ran++, { is: "done" }));
     expect([ran, j.unsure, j.state]).toEqual([1, true, expect.objectContaining({ refused: "browser", written: false })]);
     j.reset();
-    expect(j.unsure).toBe(false);
+    expect(j.unsure).toBe(true);
     j.use(false);
+    await j.alone(async () => 0);
     await j.run(async () => (ran++, { is: "done" }));
-    expect([ran, j.unsure]).toEqual([2, false]);
+    expect([ran, j.unsure]).toEqual([2, true]); // the pretend unit asks nobody, and says nothing of the real one
+    j.use(true);
+    await j.run(async () => (ran++, { is: "done" }));
+    j.sure();
+    expect([ran, j.unsure, j.state]).toEqual([2, false, { is: "none" }]);
   });
   it("while one tab sends, another sends nothing, doesn't call it broken, and can't clear the mark", async () => {
     const locks = tabs(), a = make({ locks }), s = sending(a, 5);

@@ -2,7 +2,7 @@
  *  between the steps are the same for every device; the device's own are its `InstallWords`. */
 import { useLayoutEffect } from "preact/hooks";
 import { useLive } from "./live.js";
-import { Sending } from "./Sending.js";
+import { Sending, Unsure } from "./Sending.js";
 import { Steps } from "./Steps.js";
 import { Untested } from "./Untested.js";
 import { FilePick } from "./FilePick.js";
@@ -51,6 +51,8 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
   if (job.elsewhere && !job.running) return <><h1>Firmware</h1><p id="wait"><b>Another tab of this page is writing to a unit. Leave its power on.</b> The steps come back when that tab has finished.</p></>;
   if (job.warns && !job.running) return <><h1>Firmware</h1><p id="wait"><b>Leave the unit's power on.</b> The page was closed in the last part of an install.</p><button class="main" id="fw-warned" onClick={() => f.begin(f.way, false)}>Show what to do</button></>;
   const offAnyway = <p id="fw-off-anyway">{w.sending.offAnyway ?? "Was it switched off all the same? Switch it on again. If it starts, do these steps again. If it doesn't, its own update mode is the way back."}</p>;
+  // the same: until the browser can tell, or its owner has looked, none of the steps is shown
+  if (job.unsure && !job.running && !job.held) return <><h1>Firmware</h1><Unsure sure={() => f.sure()}>{f.mustStay && <><p id="unsure-stay"><b>It must stay on after that too:</b> an install broke off on this computer, and the file has to be sent once more.</p>{offAnyway}</>}</Unsure></>;
   // the same: what these steps say at their end has a unit switched off, and there is one that must not be
   if (f.mustStay && !job.running && (practice || at === "check" || job.state.is === "done")) return <><h1>Firmware</h1><p id="wait"><b>Leave the unit's power on.</b> An install broke off on this computer, and the file has to be sent once more.</p>{offAnyway}<div class="row">{!cant && <button class="main" id="fw-stay" disabled={f.busy} onClick={() => f.finish()}>Show what to do</button>}<button id="fw-mended" onClick={() => void f.runs(true)}>It was finished since, some other way</button></div></>;
   const tick = (id: string, text: ComponentChildren) => <label class="check"><input id={id} type="checkbox" checked={walk.ticked(id)} disabled={f.busy} onChange={(e) => walk.tick(id, e.currentTarget.checked)} /> <span>{text}</span></label>;
@@ -58,8 +60,6 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
   const allIn = silent ? "Everything was sent" : "Every block was confirmed";
   /** all of it went in, and a check at the end failed: nothing here may call it complete */
   const unsound = `${allIn}, but the check at the end failed, so what is in the unit can't be trusted.`;
-  /** the browser can't say whether another tab is sending: the step says itself to leave the power on */
-  const refused = job.state.is === "failed" && job.state.refused === "browser";
   const list = (items: readonly ComponentChildren[]) => items.map((x, i) => <li key={i}>{x}</li>);
   const find = async () => {
     if (!practice && !midi && m.mode !== "none" && !(await m.disconnect())) return; // what answers at the end must be the unit that was written
@@ -148,7 +148,7 @@ export function Firmware<U>({ m, f, w, claims, device, report, source, more = {}
         {f.said && <p id="fw-said" class={f.said.bad ? "bad" : "good"} role={f.said.bad ? "alert" : "status"}>{f.said.text}</p>}
       </Steps>
       {/* what helps there is often to switch the unit off: not while it may be writing, nor while it must stay on for another part of the page */}
-      {!job.running && !job.held && !f.mustStay && !refused && m.link.powerOn && <p id="fw-power-on"><b>Leave the unit's power on.</b> The page says why: {m.link.powerOn}.</p>}
+      {!job.running && !job.held && !f.mustStay && m.link.powerOn && <p id="fw-power-on"><b>Leave the unit's power on.</b> The page says why: {m.link.powerOn}.</p>}
       {!m.link.powerOn && !job.running && !job.held && !f.mustStay && !(stay && job.broke) && <><h2>Nothing happens?</h2>
       <table id="troubles"><thead><tr><th>What you see</th><th>Try</th></tr></thead><tbody>
         {w.troubles.map(([see, attempt], i) => <tr key={i}><td>{see}</td><td>{attempt}</td></tr>)}
