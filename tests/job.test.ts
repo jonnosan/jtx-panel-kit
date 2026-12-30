@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BUSY_TAB, SendJob, type JobOptions } from "../src/install/job.js";
 import type { Outcome, Watch } from "../src/install/send.js";
 
@@ -190,6 +190,22 @@ describe("one firmware on its way", () => {
     await j.run(async () => (ran++, { is: "done" }));
     j.sure();
     expect([ran, j.unsure, j.state]).toEqual([2, false, { is: "none" }]);
+  });
+  it("it couldn't say, and then another tab is seen sending: that is said instead, and is over when that one ends", async () => {
+    const locks = tabs(), real = locks.request, b = make({ locks });
+    await settle();
+    locks.request = async () => { throw new Error("no locks"); };
+    await b.alone(async () => 0);
+    expect([b.unsure, b.elsewhere]).toEqual([true, false]);
+    locks.request = real;
+    const a = make({ locks });
+    let end = () => undefined as void;
+    const going = a.run(() => new Promise((r) => (end = () => r({ is: "done" }))));
+    await b.alone(async () => 0); // makes it look; in a page the other tab's news does
+    await vi.waitFor(() => expect([b.unsure, b.elsewhere]).toEqual([false, true]), 3000);
+    end();
+    await going;
+    await vi.waitFor(() => expect([b.unsure, b.elsewhere]).toEqual([false, false]), 3000);
   });
   it("while one tab sends, another sends nothing, doesn't call it broken, and can't clear the mark", async () => {
     const locks = tabs(), a = make({ locks }), s = sending(a, 5);

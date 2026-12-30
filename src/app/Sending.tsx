@@ -4,7 +4,7 @@ import type { SendJob, SendState } from "../install/job.js";
 
 /** The browser can't say whether another tab is sending (`SendJob.unsure`). In place of everything else that a view would say of the unit: it may be written to
  *  just now, and must not be switched off. It never says when it may be: what still stands is said once this is closed. */
-export const Unsure = ({ sure, children }: { sure(): void; children?: ComponentChildren }) => <div class="warn" role="alert" id="unsure"><p><b>Leave the unit's power on.</b> The browser couldn't tell whether another tab of this page is sending a firmware, so nothing was sent from here.</p><p>Look at your other tabs and windows. If one is sending, go on there. If none is, say so here: the page then goes on.</p>{children}<button id="unsure-ok" onClick={sure}>No other tab is sending</button></div>;
+export const Unsure = ({ sure, children }: { sure(): void; children?: ComponentChildren }) => <div class="warn" role="alert" id="unsure"><p><b>Leave the unit's power on.</b> The browser couldn't tell whether another tab of this page is sending a firmware, so nothing was sent from here.</p><p>Look at your other tabs and windows. If one is sending, go on there. If none is, say so here: the page then goes on.</p><p>Does this come back each time? Then this browser can't do it: once no tab is sending, close them all and open the page in another browser.</p>{children}<button id="unsure-ok" onClick={sure}>No other tab is sending</button></div>;
 
 type Failed = Extract<SendState, { is: "failed" }>;
 export function Sending({ job, of, ready, label, send, stopMeans, none, running, done, stuck, held, failed }: {

@@ -57,8 +57,8 @@ export class SendJob {
   private still: (() => void) | null = null;
   /** another tab of this page is sending to a real unit just now */
   elsewhere = false;
-  /** The browser couldn't say, when it was last asked, whether another tab is sending: the power must stay on until it can, or until the
-   *  owner says that none is (`sure`). It is about the real unit: neither `reset` nor `use` ends it */
+  /** The browser couldn't say, when it was last asked, whether another tab is sending: the power must stay on until the owner says that none is
+   *  (`sure`), a later question of this tab's gets its answer, or one is seen sending (then `elsewhere` says so, and sees the end of it). It is about the real unit: neither `reset` nor `use` ends it */
   unsure = false;
   private real = true;
   /** whether other tabs have been looked for since the page was loaded */
@@ -178,6 +178,7 @@ export class SendJob {
     if (turn !== this.looks) return; // a later look knows better
     if (this.letGo || (this.real && this.running)) there = false; // it is this tab's own
     this.elsewhere = there;
+    if (there) this.unsure = false; // it has told
     this.looked = true;
     this.again?.(); // one wait at a time, however often others make it look
     this.again = there ? later(() => void this.look(), LOOK_MS) : null;
